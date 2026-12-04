@@ -6,6 +6,8 @@ export interface ConfirmRequest {
   confirm: string;
   /** Ask for a name instead of a plain yes/no. */
   input?: string;
+  /** Select only the first characters of the input (a file name without its extension). */
+  select?: number;
   resolve(value: string | null): void;
 }
 
@@ -22,7 +24,11 @@ export function ConfirmDialog({ req, onDone }: { req: ConfirmRequest; onDone(): 
   const ok = () => finish(req.input !== undefined ? value.trim() || null : "yes");
 
   useEffect(() => {
-    if (req.input !== undefined) inputRef.current?.select();
+    if (req.input !== undefined) {
+      if (req.select !== undefined) inputRef.current?.setSelectionRange(0, req.select);
+      else inputRef.current?.select();
+      inputRef.current?.focus();
+    }
     else okRef.current?.focus();
   }, [req]);
 

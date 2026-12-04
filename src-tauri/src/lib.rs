@@ -128,6 +128,11 @@ fn move_image(state: State<AppState>, from: String, to_folder: String, copy: boo
 }
 
 #[tauri::command]
+fn rename_path(state: State<AppState>, path: String, name: String) -> Result<String, String> {
+    fsops::rename(&current_root(&state)?, &path, &name)
+}
+
+#[tauri::command]
 fn import_files(state: State<AppState>, sources: Vec<String>, to_folder: String) -> Result<Vec<String>, String> {
     fsops::import(&current_root(&state)?, &sources, &to_folder)
 }
@@ -275,6 +280,7 @@ pub fn run() {
             save_layout,
             compact_layout,
             move_image,
+            rename_path,
             import_files,
             create_folder,
             reveal,

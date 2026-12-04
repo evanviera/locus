@@ -81,3 +81,30 @@ pub fn create_folder(root: &Path, parent: &str, name: &str) -> Result<String, St
     fs::create_dir(&dir).map_err(|e| e.to_string())?;
     Ok(crate::scan::rel_path(root, &dir))
 }
+
+/// Rename a file or folder in place. Returns the new relative path. The new
+/// name must be a plain name (no separators) that isn't taken.
+pub fn rename(root: &Path, rel: &str, new_name: &str) -> Result<String, String> {
+    let name = new_name.trim();
+    if name.is_empty() || name.contains('/') || name.contains('\\') || name.starts_with('.') || name == ".." {
+        return Err("That name can't be used".into());
+    }
+    if rel.is_empty() {
+        return Err("The board folder itself can't be renamed here".into());
+    }
+    let src = inside(root, rel)?;
+    if !src.exists() {
+        return Err(format!("{rel} is no longer on disk"));
+    }
+    let dest = src.parent().ok_or("No parent folder")?.join(name);
+    if dest == src {
+        return Ok(rel.to_string());
+    }
+    // A change of letter case only is allowed on case-insensitive disks.
+    let case_only = dest.to_string_lossy().to_lowercase() == src.to_string_lossy().to_lowercase();
+    if dest.exists() && !case_only {
+        return Err(format!("{name} already exists"));
+    }
+    fs::rename(&src, &dest).map_err(|e| e.to_string())?;
+    Ok(crate::scan::rel_path(root, &dest))
+}

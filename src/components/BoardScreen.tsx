@@ -9,7 +9,9 @@ import { FOLDER_STYLES, type FolderStyle, type Theme, prefs } from "../lib/prefs
 import { Toolbar } from "./Toolbar.js";
 import { Sidebar } from "./Sidebar.js";
 import { Viewer } from "./Viewer.js";
-import { ContextMenu, type MenuItem } from "./ContextMenu.js";
+import { ContextMenu, type MenuEntry } from "./ContextMenu.js";
+import { type MenuActions, bringToFront, canvasMenu, groupMenu, itemMenu, sendToBack } from "./menus.js";
+import { copyImage, copyText } from "../lib/clipboard.js";
 import { CloudStatus } from "./CloudStatus.js";
 import { ConfirmDialog, type ConfirmRequest } from "./ConfirmDialog.js";
 
@@ -40,7 +42,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
   });
   const folderStyleRef = useRef(folderStyle);
   const [viewer, setViewer] = useState<ItemNode | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number; items: (MenuItem | "-")[] } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; items: MenuEntry[] } | null>(null);
   const [notice, setNotice] = useState<{ text: string; undo?: () => void } | null>(null);
   const [stats, setStats] = useState({ visible: 0, drawCalls: 0, fps: 0, atlas: 0, loading: false });
   const [selected, setSelected] = useState(0);
@@ -151,54 +153,48 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
     if (name) void session.createFolder(parent, name.trim());
   };
 
+  const actions = (): MenuActions => {
+    const scene = sceneRef.current!;
+    const sep = session.root.includes("\\") ? "\\" : "/";
+    return {
+      isMac,
+      board: session.board,
+      fullPath: (p) => (p ? `${session.root}${sep}${p.split("/").join(sep)}` : session.root),
+      zoomTo: (it) => scene.toggleZoom(it),
+      view: (it) => setViewer(it),
+      openFile: (it) => void backend.openFile(it.path),
+      reveal: (p) => void backend.reveal(p),
+      copyImage: (it) =>
+        void copyImage(backend, it).then(
+          () => setNotice({ text: `Copied ${it.img.name}.` }),
+          (e) => setNotice({ text: `Couldn't copy the image. ${String(e)}` })
+        ),
+      copyText: (text, what) =>
+        void copyText(text).then(
+          () => setNotice({ text: `${what} copied.` }),
+          () => setNotice({ text: `Couldn't copy.` })
+        ),
+      fitItems: (items) => scene.fitItems(items),
+      fitGroup: (g) => scene.fitGroup(g),
+      fitBoard: () => scene.fit(),
+      select: (items) => scene.select(items),
+      transform: (fn) => scene.transformSelection(fn),
+      arrange,
+      sameSize,
+      tidy: tidyGroup,
+      moveTo: (items, to, copy) => void session.moveFiles(items, to, copy, session.belowContents(to, items[0])),
+      intoNewFolder: (items) => void session.groupIntoNewFolder(items),
+      newFolder: (parent) => void newFolder(parent),
+      renameFile: (it) => void session.renameFile(it),
+      renameFolder: (g) => void session.renameFolder(g),
+      rescan: () => void session.reload(true)
+    };
+  };
+
   function openMenu(target: ItemNode | GroupNode | null, at: { x: number; y: number }) {
-    if (!target) return;
-    const reveal = { label: isMac ? "Show in Finder" : "Show in Explorer", run: () => void backend.reveal(target.path) };
-    if ("img" in target) {
-      const items = sel();
-      const one = items.length === 1;
-      const head: (MenuItem | "-")[] = isFile(target)
-        ? [
-            { label: "Open", hint: "↩", run: () => void backend.openFile(target.path) },
-            reveal,
-            { label: "Copy path", run: () => void navigator.clipboard?.writeText(target.path) }
-          ]
-        : [
-            { label: "Zoom to image", hint: "Double-click", run: () => sceneRef.current?.toggleZoom(target) },
-            { label: "View full size", hint: "↩", run: () => setViewer(target) },
-            reveal,
-            { label: "Open in default app", run: () => void backend.openFile(target.path) },
-            { label: "Copy path", run: () => void navigator.clipboard?.writeText(target.path) }
-          ];
-      setMenu({
-        ...at,
-        items: [
-          ...head,
-          "-",
-          { label: "Flip horizontal", hint: "H", run: () => flip("x") },
-          { label: "Flip vertical", hint: "V", run: () => flip("y") },
-          { label: "Reset rotation and flip", hint: "R", run: resetTransform },
-          "-",
-          { label: "Arrange in rows", hint: "A", run: arrange, disabled: one },
-          { label: "Make the same size", run: sameSize, disabled: one },
-          { label: one ? "Fit to screen" : `Fit ${items.length} selected`, hint: "F", run: () => sceneRef.current?.fitItems(items) },
-          "-",
-          { label: `Tidy “${target.group.name}”`, run: () => tidyGroup(target.group), disabled: target.group.mode === "auto" }
-        ]
-      });
-    } else {
-      setMenu({
-        ...at,
-        items: [
-          { label: "Fit folder", run: () => sceneRef.current?.fitGroup(target) },
-          { label: "Select everything in it", run: () => sceneRef.current?.select(target.items) },
-          reveal,
-          { label: "New folder inside…", run: () => newFolder(target) },
-          "-",
-          { label: "Tidy (back to rows)", run: () => tidyGroup(target), disabled: target.mode === "auto" }
-        ]
-      });
-    }
+    const a = actions();
+    const items = !target ? canvasMenu(a) : "img" in target ? itemMenu(a, target, sel()) : groupMenu(a, target);
+    setMenu({ ...at, items });
   }
 
   const runCommand = useCallback(
@@ -237,6 +233,15 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       if (mod && e.key === "0") { e.preventDefault(); scene.fit(); return; }
       if (mod && e.key === "\\") { e.preventDefault(); runCommand("sidebar"); return; }
       if (mod && e.key.toLowerCase() === "a" && !typing) { e.preventDefault(); scene.select(board.drawItems); return; }
+      if (mod && e.key.toLowerCase() === "c" && !typing && !window.getSelection()?.toString()) {
+        const items = sel();
+        if (!items.length) return;
+        e.preventDefault();
+        const a = actions();
+        if (items.length === 1 && !isFile(items[0])) a.copyImage(items[0]);
+        else a.copyText(items.map((it) => a.fullPath(it.path)).join("\n"), items.length === 1 ? "Path" : "Paths");
+        return;
+      }
       if (typing) return;
       if (e.key === " ") { e.preventDefault(); scene.setSpace(true); return; }
       const items = sel();
@@ -244,6 +249,8 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         case "Escape": if (!scene.zoomOut()) scene.select([]); break;
         case "Enter": if (items[0]) { if (isFile(items[0])) void backend.openFile(items[0].path); else setViewer(items[0]); } break;
         case "a": case "A": if (items.length > 1) arrange(); break;
+        case "]": scene.transformSelection((xs) => bringToFront(session.board, xs)); break;
+        case "[": scene.transformSelection((xs) => sendToBack(session.board, xs)); break;
         case "f": case "F": items.length ? scene.fitItems(items) : scene.fit(); break;
         case "h": case "H": flip("x"); break;
         case "v": case "V": flip("y"); break;

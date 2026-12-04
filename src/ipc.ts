@@ -11,6 +11,8 @@ export interface Backend {
   saveLayout(own: LayoutDoc): Promise<void>;
   compactLayout(): Promise<void>;
   moveImage(from: string, toFolder: string, copy: boolean): Promise<string>;
+  /** Rename a file or folder in place; returns its new path. */
+  renamePath(path: string, name: string): Promise<string>;
   importFiles(sources: string[], toFolder: string): Promise<string[]>;
   createFolder(parent: string, name: string): Promise<string>;
   reveal(path: string): Promise<void>;
@@ -35,6 +37,7 @@ async function tauriBackend(): Promise<Backend> {
     saveLayout: (own) => invoke("save_layout", { own }),
     compactLayout: () => invoke("compact_layout"),
     moveImage: (from, toFolder, copy) => invoke("move_image", { from, toFolder, copy }),
+    renamePath: (path, name) => invoke("rename_path", { path, name }),
     importFiles: (sources, toFolder) => invoke("import_files", { sources, toFolder }),
     createFolder: (parent, name) => invoke("create_folder", { parent, name }),
     reveal: (path) => invoke("reveal", { path }),

@@ -373,9 +373,11 @@ export class Scene {
       if (!this.board) return;
       const p = this.local(e);
       const w = this.toWorld(p.x, p.y);
-      const it = itemAt(this.board, w.x, w.y);
+      // A folder name floats over images when zoomed out; it wins, as it does for dragging.
+      const labelled = this.labelGroup(e.target);
+      const it = labelled ? null : itemAt(this.board, w.x, w.y);
       if (it && !this.selection.has(it)) this.select([it]);
-      this.events.contextMenu(it ?? this.labelGroup(e.target) ?? groupAt(this.board, w.x, w.y), { x: e.clientX, y: e.clientY });
+      this.events.contextMenu(it ?? labelled ?? groupAt(this.board, w.x, w.y), { x: e.clientX, y: e.clientY });
     }, { signal });
   }
 
@@ -418,6 +420,9 @@ export class Scene {
     const w = this.toWorld(p.x, p.y);
     const target = e.target as HTMLElement;
     const handle = target.dataset?.handle;
+    // Right-click is left to the contextmenu event; capturing the pointer
+    // here would hide which element (a folder name) was clicked.
+    if (e.button === 2) return;
     this.anim = null;
     this.host.setPointerCapture(e.pointerId);
     if (e.button === 1 || this.space || (e.button === 0 && e.altKey && e.shiftKey)) {

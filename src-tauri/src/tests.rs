@@ -218,3 +218,17 @@ fn speed_scan_and_thumbnails() {
     });
     println!("warm thumbnails: {:?}", t.elapsed());
 }
+
+#[test]
+fn rename_keeps_files_in_place_and_refuses_clashes() {
+    let dir = tempfile::tempdir().unwrap();
+    write_jpg(&dir.path().join("chars/a.jpg"), 4, 4);
+    write_jpg(&dir.path().join("chars/b.jpg"), 4, 4);
+    assert_eq!(fsops::rename(dir.path(), "chars/a.jpg", "hero.jpg").unwrap(), "chars/hero.jpg");
+    assert!(dir.path().join("chars/hero.jpg").is_file());
+    assert!(fsops::rename(dir.path(), "chars/hero.jpg", "b.jpg").is_err());
+    assert!(fsops::rename(dir.path(), "chars/hero.jpg", "../x.jpg").is_err());
+    assert!(fsops::rename(dir.path(), "", "x").is_err());
+    assert_eq!(fsops::rename(dir.path(), "chars", "Characters").unwrap(), "Characters");
+    assert!(dir.path().join("Characters/hero.jpg").is_file());
+}

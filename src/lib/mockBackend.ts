@@ -167,6 +167,21 @@ export function mockBackend(): Backend {
       setTimeout(() => emit("files-changed"), 50);
       return path;
     },
+    async renamePath(path, name) {
+      const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+      const next = parent ? `${parent}/${name}` : name;
+      if (images.some((i) => i.path === next) || folders.some((f) => f.path === next)) throw new Error(`${name} already exists`);
+      const swap = (p: string) => (p === path ? next : p.startsWith(`${path}/`) ? next + p.slice(path.length) : p);
+      const file = byPath(path);
+      if (file) {
+        images = images.map((i) => (i === file ? { ...i, path: next, name } : i));
+      } else {
+        folders = folders.map((f) => ({ ...f, path: swap(f.path), name: f.path === path ? name : f.name, parent: f.parent === null ? null : swap(f.parent) }));
+        images = images.map((i) => ({ ...i, path: swap(i.path), folder: swap(i.folder) }));
+      }
+      setTimeout(() => emit("files-changed"), 50);
+      return next;
+    },
     importFiles: async () => [],
     async createFolder(parent, name) {
       const path = parent ? `${parent}/${name}` : name;

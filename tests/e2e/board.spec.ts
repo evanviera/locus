@@ -224,3 +224,116 @@ test("the board holds still while zooming during downloads", async ({ page }) =>
   }
   expect(await where()).toBe(before);
 });
+
+// ---------- right-click menus ----------
+
+async function rightClick(page: Page, at: { x: number; y: number }) {
+  await page.mouse.click(at.x, at.y, { button: "right" });
+  await expect(page.getByRole("menu").first()).toBeVisible();
+}
+
+const item = (page: Page, name: string | RegExp) => page.getByRole("menuitem", { name });
+
+test("right-click on an image: Move to › folder asks, then moves the file", async ({ page }) => {
+  await open(page);
+  const path = "Mood/mood_004.jpg";
+  await rightClick(page, await centerOf(page, path));
+  for (const label of ["Zoom to image", "View full size", "Copy image", "Copy path", "Rename…", "Bring to front", "Send to back", "Rotate and flip", "Reset size"]) {
+    await expect(item(page, label)).toBeVisible();
+  }
+  await item(page, "Move to").hover();
+  await item(page, "Props").click();
+  const dialog = page.getByTestId("confirm");
+  await expect(dialog).toContainText("Move “mood_004.jpg” to “Props”?");
+  await dialog.getByRole("button", { name: "Move", exact: true }).click();
+  const has = (p: string) => page.evaluate((x) => (window as unknown as { __locus: Hook }).__locus.session.board.items.has(x), p);
+  await expect.poll(() => has("Props/mood_004.jpg")).toBe(true);
+});
+
+test("Rename… renames the file and it stays where it was", async ({ page }) => {
+  await open(page);
+  const before = await centerOf(page, "Mood/mood_005.jpg");
+  await rightClick(page, before);
+  await item(page, "Rename…").click();
+  const dialog = page.getByTestId("confirm");
+  await expect(dialog.locator("input")).toHaveValue("mood_005.jpg");
+  // Only the name is selected, not the extension.
+  await page.keyboard.type("hero");
+  await page.keyboard.press("Enter");
+  const has = (p: string) => page.evaluate((x) => (window as unknown as { __locus: Hook }).__locus.session.board.items.has(x), p);
+  await expect.poll(() => has("Mood/hero.jpg")).toBe(true);
+  const after = await centerOf(page, "Mood/hero.jpg");
+  expect(after.x).toBeCloseTo(before.x, 0);
+  expect(after.y).toBeCloseTo(before.y, 0);
+  // Undo asks, then renames it back.
+  await page.keyboard.press("Control+z");
+  await expect(dialog).toContainText("back to “mood_005.jpg”");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => has("Mood/mood_005.jpg")).toBe(true);
+});
+
+test("renaming a folder keeps its group in place", async ({ page }) => {
+  await open(page);
+  const before = await centerOf(page, "Props/props_002.jpg");
+  const label = page.locator(".group-label:not([hidden])", { hasText: /^Props/ });
+  const box = (await label.boundingBox())!;
+  await rightClick(page, { x: box.x + 10, y: box.y + 8 });
+  await item(page, "Rename folder…").click();
+  await page.keyboard.type("Prop refs");
+  await page.keyboard.press("Enter");
+  const has = (p: string) => page.evaluate((x) => (window as unknown as { __locus: Hook }).__locus.session.board.items.has(x), p);
+  await expect.poll(() => has("Prop refs/props_002.jpg")).toBe(true);
+  const after = await centerOf(page, "Prop refs/props_002.jpg");
+  expect(after.x).toBeCloseTo(before.x, 0);
+  expect(after.y).toBeCloseTo(before.y, 0);
+});
+
+test("Put in a new folder makes the folder where the selection is", async ({ page }) => {
+  await open(page);
+  const a = await centerOf(page, "Mood/mood_006.jpg");
+  const b = await centerOf(page, "Mood/mood_007.jpg");
+  await page.mouse.click(a.x, a.y);
+  await page.keyboard.down("Shift");
+  await page.mouse.click(b.x, b.y);
+  await page.keyboard.up("Shift");
+  await rightClick(page, b);
+  await item(page, "Put 2 files in a new folder…").click();
+  await page.keyboard.type("Keepers");
+  await page.keyboard.press("Enter");
+  const has = (p: string) => page.evaluate((x) => (window as unknown as { __locus: Hook }).__locus.session.board.items.has(x), p);
+  await expect.poll(() => has("Mood/Keepers/mood_006.jpg")).toBe(true);
+  await expect.poll(() => has("Mood/Keepers/mood_007.jpg")).toBe(true);
+  const moved = await centerOf(page, "Mood/Keepers/mood_006.jpg");
+  expect(Math.abs(moved.x - a.x)).toBeLessThan(4);
+  expect(Math.abs(moved.y - a.y)).toBeLessThan(4);
+});
+
+test("right-click on empty canvas and on a folder offer their own menus", async ({ page }) => {
+  await open(page);
+  const host = (await page.getByTestId("canvas").boundingBox())!;
+  await rightClick(page, { x: host.x + 6, y: host.y + host.height - 6 });
+  await expect(item(page, "Fit board")).toBeVisible();
+  await expect(item(page, "New folder…")).toBeVisible();
+  await page.keyboard.press("Escape");
+  const label = page.locator(".group-label:not([hidden])", { hasText: /^Mood/ });
+  const box = (await label.boundingBox())!;
+  await rightClick(page, { x: box.x + 10, y: box.y + 8 });
+  await expect(item(page, "Rename folder…")).toBeVisible();
+  await expect(item(page, "Select everything in it")).toBeVisible();
+});
+
+test("Bring to front and Send to back change the stacking order", async ({ page }) => {
+  await open(page);
+  const path = "Mood/mood_008.jpg";
+  const order = () => page.evaluate((p) => {
+    const { session } = (window as unknown as { __locus: { session: { board: { items: Map<string, { order: number }>; drawItems: unknown[] } } } }).__locus;
+    return { order: session.board.items.get(p)!.order, last: session.board.drawItems.length - 1 };
+  }, path);
+  await rightClick(page, await centerOf(page, path));
+  await item(page, "Bring to front").click();
+  let o = await order();
+  expect(o.order).toBe(o.last);
+  await page.keyboard.press("[");
+  o = await order();
+  expect(o.order).toBe(0);
+});
