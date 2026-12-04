@@ -1,22 +1,32 @@
 import type { GroupMode, GroupRec, ImageEntry, ItemRec, MergedLayout, ScanResult } from "../types";
-import { justify, shelf } from "./pack.js";
+import { justify, skyline } from "./pack.js";
 
-// The board model: one box per folder, nested like the folder tree, and one
-// item per image inside its folder's box. Positions are stored relative to the
-// parent box so moving a box moves everything in it.
+// The board model: one free-floating group per folder that holds files, all on
+// one infinite canvas. Folders without files of their own are skipped (their
+// subfolders show up as groups with a path label). Images live anywhere: a
+// group's frame is drawn around wherever its images are. Item positions are
+// stored relative to the group's origin, so dragging a group moves its images
+// and a folder moved on disk keeps its arrangement.
+//
+// A group the person hasn't touched is "auto": its images sit in tidy rows
+// that reflow as image shapes arrive. Touching anything inside makes it
+// "free" (every image keeps the spot it was given), and Tidy goes back.
 
-export const HEADER = 44;
-export const PAD = 20;
+export const HEADER = 40;
+export const PAD = 16;
 export const GAP = 10;
 export const ROW_H = 220;
-export const CHILD_GAP = 28;
+export const GROUP_GAP = 140;
+/** Tiles for files that aren't pictures: a page-like card. */
+export const FILE_ASPECT = 0.8;
 
 export interface ItemNode {
   path: string;
   img: ImageEntry;
+  kind: "image" | "file";
   group: GroupNode;
   aspect: number;
-  /** Local position (top-left, relative to the group's content origin) and width. */
+  /** Position relative to the group origin (top-left of the image) and width. */
   x: number;
   y: number;
   w: number;
@@ -24,7 +34,7 @@ export interface ItemNode {
   fx: boolean;
   fy: boolean;
   z: number;
-  /** Needs a spot in a Free box (new file, or moved here on disk). */
+  /** Needs a spot in a free group (new file, or moved here on disk). */
   unplaced: boolean;
   /** World geometry, recomputed by `layoutBoard`. */
   wx: number;
@@ -45,96 +55,117 @@ export interface ItemNode {
 
 export interface GroupNode {
   path: string;
+  /** Folder name ("Boy"). */
   name: string;
-  parent: GroupNode | null;
-  children: GroupNode[];
+  /** Path shown on the canvas ("Characters / Heroes / Boy"). */
+  label: string;
   items: ItemNode[];
-  depth: number;
+  /** Position in folder order, for alternating shades. */
+  index: number;
   mode: GroupMode;
+  /** Has a stored place on the canvas (or was pinned this session). */
   hasRec: boolean;
+  /** Origin of the group's contents in world space. */
   x: number;
   y: number;
+  /** Frame size, and the frame's offset from the origin. */
   w: number;
   h: number;
+  lx: number;
+  ly: number;
+  /** Frame top-left in world space. */
   wx: number;
   wy: number;
-  /** Images in this folder and every folder below it. */
+  /** Files in this folder. */
   total: number;
   autoPlaced?: boolean;
-  /** Width an Auto box keeps for this session, so learning image shapes or a
-   *  rescan reflows rows inside it instead of reshaping the whole board. */
+  /** Width an auto group keeps for this session, so learning image shapes or
+   *  a rescan reflows rows inside it instead of reshaping it. */
   keepW?: number;
 }
 
 export interface Board {
-  root: GroupNode;
+  rootName: string;
   groups: Map<string, GroupNode>;
   items: Map<string, ItemNode>;
-  /** Groups then their items, in paint order. */
+  /** Groups in folder order, then items in paint order. */
   drawGroups: GroupNode[];
   drawItems: ItemNode[];
+  maxZ: number;
 }
 
 const parentOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
 
+export const isFile = (it: ItemNode) => it.kind === "file";
+
 /** `prev` is the board being replaced (after a rescan): image shapes learned
- *  from downloads and the widths of Auto boxes carry over, so nothing jumps. */
-export function buildBoard(scan: ScanResult, layout: MergedLayout, seen: Set<string> | null, prev?: Board): Board {
+ *  from downloads and the widths of auto groups carry over, so nothing jumps.
+ *  `keepEmpty` lists folders to show even without files (made this session). */
+export function buildBoard(
+  scan: ScanResult,
+  layout: MergedLayout,
+  seen: Set<string> | null,
+  prev?: Board,
+  keepEmpty: Set<string> = new Set()
+): Board {
+  const rootName = scan.folders.find((f) => f.path === "")?.name || scan.root.split(/[\\/]/).pop() || "Board";
+  const known = new Set(scan.folders.map((f) => f.path));
   const groups = new Map<string, GroupNode>();
-  const ensure = (path: string, name: string): GroupNode => {
+  const ensure = (path: string): GroupNode => {
     let g = groups.get(path);
     if (!g) {
       g = {
-        path, name, parent: null, children: [], items: [], depth: 0, mode: "auto", hasRec: false,
-        x: 0, y: 0, w: 0, h: 0, wx: 0, wy: 0, total: 0
+        path, name: path ? path.split("/").pop()! : rootName, label: path ? path.split("/").join("  /  ") : rootName,
+        items: [], index: 0, mode: "auto", hasRec: false,
+        x: 0, y: 0, w: 0, h: 0, lx: 0, ly: 0, wx: 0, wy: 0, total: 0
       };
       groups.set(path, g);
     }
     return g;
   };
-  for (const f of scan.folders) ensure(f.path, f.name);
-  for (const f of scan.folders) {
-    if (f.parent === null) continue;
-    const g = groups.get(f.path)!;
-    const parent = groups.get(f.parent) ?? ensure(f.parent, f.parent.split("/").pop() || f.parent);
-    g.parent = parent;
-    parent.children.push(g);
-  }
-  const root = groups.get("") ?? ensure("", "Board");
-
-  for (const [path, rec] of Object.entries(layout.groups)) {
-    const g = groups.get(path);
-    if (!g) continue;
-    g.mode = rec.mode === "free" ? "free" : "auto";
-    g.x = rec.x;
-    g.y = rec.y;
-    g.w = rec.w;
-    g.h = rec.h;
-    g.hasRec = true;
-  }
+  for (const p of keepEmpty) if (known.has(p)) ensure(p);
 
   const items = new Map<string, ItemNode>();
+  let maxZ = 0;
   for (const img of scan.images) {
-    const g = groups.get(img.folder) ?? groups.get(parentOf(img.path)) ?? root;
+    const g = ensure(img.folder ?? parentOf(img.path));
+    const kind = img.kind === "file" ? "file" : "image";
     const rec: ItemRec | undefined = layout.items[img.path];
     const before = prev?.items.get(img.path);
-    const learned = !img.width && before && before.aspect !== 1 ? before.aspect : 0;
-    const iw = img.width || rec?.iw || learned || 1;
-    const ih = img.height || rec?.ih || 1;
+    let aspect = FILE_ASPECT;
+    if (kind === "image") {
+      const learned = !img.width && before && before.aspect !== 1 ? before.aspect : 0;
+      const iw = img.width || rec?.iw || learned || 1;
+      const ih = img.height || rec?.ih || 1;
+      aspect = iw / ih;
+    }
     const placed = rec && rec.x !== undefined && rec.y !== undefined && !rec.moved;
     const item: ItemNode = {
-      path: img.path, img, group: g, aspect: iw / ih,
+      path: img.path, img, kind, group: g, aspect,
       x: placed ? rec!.x! : 0,
       y: placed ? rec!.y! : 0,
-      w: rec?.w ?? ROW_H * (iw / ih),
+      w: rec?.w ?? ROW_H * aspect,
       rot: rec?.rot ?? 0, fx: rec?.fx ?? false, fy: rec?.fy ?? false, z: rec?.z ?? 0,
       unplaced: !placed,
       wx: 0, wy: 0, ww: 0, wh: 0, minX: 0, minY: 0, maxX: 0, maxY: 0,
       isNew: seen !== null && !seen.has(img.path),
       order: 0
     };
+    maxZ = Math.max(maxZ, item.z);
     g.items.push(item);
     items.set(img.path, item);
+  }
+
+  for (const [path, rec] of Object.entries(layout.groups)) {
+    const g = groups.get(path);
+    if (!g) continue;
+    g.mode = rec.mode === "free" ? "free" : "auto";
+    if ((rec as GroupRec).canvas !== 2) continue; // nested layout from 0.1: keep only the mode
+    g.x = rec.x;
+    g.y = rec.y;
+    g.w = rec.w;
+    g.h = rec.h;
+    g.hasRec = true;
   }
   if (prev) {
     for (const g of groups.values()) {
@@ -142,138 +173,106 @@ export function buildBoard(scan: ScanResult, layout: MergedLayout, seen: Set<str
       if (old && !g.hasRec && old.w > 0) g.keepW = old.w;
     }
   }
-  const board: Board = { root, groups, items, drawGroups: [], drawItems: [] };
-  setDepths(root, 0);
+  const order = [...groups.values()].sort((a, b) => (a.path === "" ? -1 : b.path === "" ? 1 : a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: "base" })));
+  order.forEach((g, i) => {
+    g.index = i;
+    g.total = g.items.length;
+  });
+  const board: Board = { rootName, groups: new Map(order.map((g) => [g.path, g])), items, drawGroups: order, drawItems: [], maxZ };
   layoutBoard(board);
   return board;
 }
 
-function setDepths(g: GroupNode, depth: number): number {
-  g.depth = depth;
-  g.total = g.items.length;
-  for (const c of g.children) g.total += setDepths(c, depth + 1);
-  return g.total;
-}
-
-/** Height of an Auto box's content at a given content width. */
-function autoHeight(g: GroupNode, cw: number): number {
-  const rows = justify(g.items.map((it) => it.aspect), cw, ROW_H, GAP);
-  const top = rows.height > 0 ? rows.height + (g.children.length ? CHILD_GAP : 0) : 0;
-  return top + shelf(g.children.map((c) => ({ w: c.w, h: c.h })), cw, CHILD_GAP).height;
-}
-
-/** Width for a box laid out for the first time: try a range of widths and keep
- *  the one whose shape is closest to the target (a screen-like 16:10 for the
- *  board, near-square for folders) while wasting the least space. */
+/** Content width for an auto group laid out for the first time: roughly
+ *  square, but never so narrow that a handful of images stack in a column. */
 function naturalWidth(g: GroupNode): number {
   let area = 0;
-  for (const it of g.items) area += it.aspect * ROW_H * ROW_H * 1.15;
-  let widest = ROW_H * 2.2;
-  for (const c of g.children) {
-    area += (c.w + CHILD_GAP) * (c.h + CHILD_GAP);
-    widest = Math.max(widest, c.w);
+  let row = 0;
+  for (const it of g.items) {
+    area += it.aspect * ROW_H * ROW_H * 1.15;
+    row += it.aspect * ROW_H + GAP;
   }
-  const target = g.depth === 0 ? 1.6 : 1.2;
-  const guess = Math.max(widest, Math.sqrt(area * target));
-  if (!g.children.length) return guess;
-  let best = guess;
-  let bestScore = Infinity;
-  const lo = widest;
-  const hi = Math.max(lo, guess * 2.2);
-  for (let i = 0; i <= 28; i += 1) {
-    const cw = lo + ((hi - lo) * i) / 28;
-    const h = autoHeight(g, cw);
-    const shape = Math.abs(Math.log((cw + PAD * 2) / (h + HEADER + PAD) / target));
-    const waste = (cw * h) / Math.max(1, area) - 1;
-    const score = shape + Math.max(0, waste) * 0.8;
-    if (score < bestScore) {
-      bestScore = score;
-      best = cw;
-    }
-  }
-  return best;
+  return Math.max(Math.sqrt(area * 1.4), Math.min(row, ROW_H * 3), ROW_H);
 }
 
-function itemHeight(it: ItemNode) {
-  return it.w / it.aspect;
+function extent(it: ItemNode) {
+  const h = it.w / it.aspect;
+  const a = (it.rot * Math.PI) / 180;
+  const ex = (Math.abs(Math.cos(a)) * it.w + Math.abs(Math.sin(a)) * h) / 2;
+  const ey = (Math.abs(Math.sin(a)) * it.w + Math.abs(Math.cos(a)) * h) / 2;
+  return { cx: it.x + it.w / 2, cy: it.y + h / 2, ex, ey };
 }
 
-/** Size each box bottom-up. Auto boxes reflow their images to the box width and
- *  stack their sub-folders below; Free boxes keep what people placed and only
- *  grow to fit new things. */
+/** Lay out a group's contents (relative to its origin) and size its frame. */
 function sizeGroup(g: GroupNode) {
-  for (const c of g.children) sizeGroup(c);
   if (g.mode === "auto") {
-    let cw = g.hasRec ? Math.max(ROW_H, g.w - PAD * 2) : g.keepW ? g.keepW - PAD * 2 : naturalWidth(g);
-    for (const c of g.children) cw = Math.max(cw, c.w);
+    const cw = g.hasRec && g.w > 0 ? Math.max(ROW_H, g.w - PAD * 2) : g.keepW ? g.keepW - PAD * 2 : naturalWidth(g);
     const rows = justify(g.items.map((it) => it.aspect), cw, ROW_H, GAP);
     g.items.forEach((it, i) => {
       const r = rows.boxes[i];
       it.x = r.x;
       it.y = r.y;
       it.w = r.w;
-      it.rot = it.rot || 0;
       it.unplaced = false;
     });
-    const top = rows.height > 0 ? rows.height + (g.children.length ? CHILD_GAP : 0) : 0;
-    const packed = shelf(g.children.map((c) => ({ w: c.w, h: c.h })), cw, CHILD_GAP);
-    g.children.forEach((c, i) => {
-      c.x = packed.boxes[i].x;
-      c.y = top + packed.boxes[i].y;
-    });
-    g.w = cw + PAD * 2;
-    g.h = HEADER + top + packed.height + PAD;
-    return;
+  } else {
+    let maxY = -Infinity;
+    let minX = Infinity;
+    let maxX = -Infinity;
+    for (const it of g.items) {
+      if (it.unplaced) continue;
+      const e = extent(it);
+      maxY = Math.max(maxY, e.cy + e.ey);
+      minX = Math.min(minX, e.cx - e.ex);
+      maxX = Math.max(maxX, e.cx + e.ex);
+    }
+    const unplaced = g.items.filter((it) => it.unplaced);
+    if (unplaced.length) {
+      const any = maxY > -Infinity;
+      const x0 = any ? minX : 0;
+      const width = any ? Math.max(maxX - minX, ROW_H * 3) : naturalWidth(g);
+      const startY = any ? maxY + GAP * 3 : 0;
+      const rows = justify(unplaced.map((it) => it.aspect), width, ROW_H, GAP, false);
+      unplaced.forEach((it, i) => {
+        const r = rows.boxes[i];
+        it.x = x0 + r.x;
+        it.y = startY + r.y;
+        it.w = r.w;
+        it.unplaced = false;
+        it.autoPlaced = true;
+      });
+    }
   }
-
-  // Free box: content bounds of everything placed, then append newcomers below.
-  let maxX = 0;
-  let maxY = 0;
-  const grow = (x: number, y: number, w: number, h: number) => {
-    maxX = Math.max(maxX, x + w);
-    maxY = Math.max(maxY, y + h);
-  };
-  for (const it of g.items) if (!it.unplaced) grow(it.x, it.y, it.w, itemHeight(it));
-  const newChildren = g.children.filter((c) => !c.hasRec);
-  for (const c of g.children) if (c.hasRec) grow(c.x, c.y, c.w, c.h);
-  const width = Math.max(g.w - PAD * 2, maxX, ROW_H);
-  const unplaced = g.items.filter((it) => it.unplaced);
-  if (unplaced.length) {
-    const startY = maxY > 0 ? maxY + GAP * 3 : 0;
-    const rows = justify(unplaced.map((it) => it.aspect), width, ROW_H, GAP, false);
-    unplaced.forEach((it, i) => {
-      const r = rows.boxes[i];
-      it.x = r.x;
-      it.y = startY + r.y;
-      it.w = r.w;
-      it.unplaced = false;
-      it.autoPlaced = true;
-      grow(it.x, it.y, it.w, itemHeight(it));
-    });
-  }
-  if (newChildren.length) {
-    const startY = maxY > 0 ? maxY + CHILD_GAP : 0;
-    const packed = shelf(newChildren.map((c) => ({ w: c.w, h: c.h })), width, CHILD_GAP);
-    newChildren.forEach((c, i) => {
-      c.x = packed.boxes[i].x;
-      c.y = startY + packed.boxes[i].y;
-      c.hasRec = true;
-      c.autoPlaced = true;
-      grow(c.x, c.y, c.w, c.h);
-    });
-  }
-  g.w = Math.max(g.w, maxX + PAD * 2);
-  g.h = Math.max(g.h, HEADER + maxY + PAD);
+  frameGroup(g);
 }
 
-export function contentOrigin(g: GroupNode) {
-  return { x: g.wx + PAD, y: g.wy + HEADER };
+/** Frame = everything in the group, plus padding and a strip for the name. */
+function frameGroup(g: GroupNode) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const it of g.items) {
+    const e = extent(it);
+    x0 = Math.min(x0, e.cx - e.ex);
+    x1 = Math.max(x1, e.cx + e.ex);
+    y0 = Math.min(y0, e.cy - e.ey);
+    y1 = Math.max(y1, e.cy + e.ey);
+  }
+  if (x0 === Infinity) {
+    // An empty folder made this session: a drop zone.
+    x0 = 0;
+    y0 = 0;
+    x1 = ROW_H * 1.6;
+    y1 = ROW_H * 0.6;
+  }
+  g.lx = x0 - PAD;
+  g.ly = y0 - HEADER;
+  g.w = x1 - x0 + PAD * 2;
+  g.h = y1 - y0 + HEADER + PAD;
 }
 
 export function placeItemWorld(it: ItemNode) {
-  const o = contentOrigin(it.group);
-  it.wx = o.x + it.x;
-  it.wy = o.y + it.y;
+  const g = it.group;
+  it.wx = g.x + it.x;
+  it.wy = g.y + it.y;
   it.ww = it.w;
   it.wh = it.w / it.aspect;
   const cx = it.wx + it.ww / 2;
@@ -287,36 +286,82 @@ export function placeItemWorld(it: ItemNode) {
   it.maxY = cy + ey;
 }
 
-function placeWorld(g: GroupNode, board: Board) {
-  if (g.parent) {
-    const o = contentOrigin(g.parent);
-    g.wx = o.x + g.x;
-    g.wy = o.y + g.y;
-  } else {
-    g.wx = g.x;
-    g.wy = g.y;
-  }
-  board.drawGroups.push(g);
-  const sorted = g.mode === "free" ? [...g.items].sort((a, b) => a.z - b.z) : g.items;
-  for (const it of sorted) {
-    placeItemWorld(it);
-    it.order = board.drawItems.length;
-    board.drawItems.push(it);
-  }
-  for (const c of g.children) placeWorld(c, board);
+function placeGroupWorld(g: GroupNode) {
+  g.wx = g.x + g.lx;
+  g.wy = g.y + g.ly;
+  for (const it of g.items) placeItemWorld(it);
 }
 
-/** Recompute every box size and every world position. O(images); about a
+/** Groups without a stored place go below everything that has one (or, on a
+ *  fresh board, are packed into a screen-shaped block). */
+function placeNewGroups(board: Board) {
+  const fresh = board.drawGroups.filter((g) => !g.hasRec);
+  if (!fresh.length) return;
+  const placed = board.drawGroups.filter((g) => g.hasRec);
+  const sizes = fresh.map((g) => ({ w: g.w, h: g.h }));
+  const widest = Math.max(...sizes.map((s) => s.w));
+  let ox = 0;
+  let oy = 0;
+  let width: number;
+  if (placed.length) {
+    let x0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const g of placed) {
+      x0 = Math.min(x0, g.x + g.lx);
+      x1 = Math.max(x1, g.x + g.lx + g.w);
+      y1 = Math.max(y1, g.y + g.ly + g.h);
+    }
+    ox = x0;
+    oy = y1 + GROUP_GAP;
+    width = Math.max(x1 - x0, widest);
+  } else {
+    const area = sizes.reduce((a, s) => a + (s.w + GROUP_GAP) * (s.h + GROUP_GAP), 0);
+    width = Math.max(widest, Math.sqrt(area * 1.6));
+  }
+  const packed = skyline(sizes, width, GROUP_GAP);
+  fresh.forEach((g, i) => {
+    g.x = ox + packed.boxes[i].x - g.lx;
+    g.y = oy + packed.boxes[i].y - g.ly;
+  });
+}
+
+/** Recompute every group and every world position. O(images); about a
  *  millisecond for a few thousand. */
 export function layoutBoard(board: Board) {
-  sizeGroup(board.root);
-  board.drawGroups = [];
-  board.drawItems = [];
-  placeWorld(board.root, board);
+  for (const g of board.drawGroups) sizeGroup(g);
+  placeNewGroups(board);
+  const all: ItemNode[] = [];
+  for (const g of board.drawGroups) {
+    placeGroupWorld(g);
+    for (const it of g.items) all.push(it);
+  }
+  // Stable: equal z keeps folder order.
+  all.sort((a, b) => a.z - b.z);
+  all.forEach((it, i) => (it.order = i));
+  board.drawItems = all;
+  board.maxZ = all.length ? all[all.length - 1].z : 0;
+}
+
+/** Cheap update for one group while dragging: frame and world positions only. */
+export function layoutGroup(g: GroupNode) {
+  frameGroup(g);
+  placeGroupWorld(g);
+}
+
+/** Give every group a stored place, so nothing moves on its own once the
+ *  person starts arranging. Returns the groups that were newly pinned. */
+export function pinAll(board: Board): GroupNode[] {
+  const out: GroupNode[] = [];
+  for (const g of board.drawGroups) {
+    if (g.hasRec) continue;
+    g.hasRec = true;
+    g.autoPlaced = true;
+    out.push(g);
+  }
+  return out;
 }
 
 export function groupRec(g: GroupNode): GroupRec {
-  return { x: round(g.x), y: round(g.y), w: round(g.w), h: round(g.h), mode: g.mode };
+  return { x: round(g.x), y: round(g.y), w: round(g.w), h: round(g.h), mode: g.mode, canvas: 2 };
 }
 
 export function itemRec(it: ItemNode): ItemRec {
@@ -330,34 +375,44 @@ export function itemRec(it: ItemNode): ItemRec {
 
 const round = (n: number) => Math.round(n * 10) / 10;
 
-/** Switch an Auto box to Free, keeping everything exactly where it is. Returns
- *  the boxes and images whose records must be written. */
-export function freeze(g: GroupNode): { groups: GroupNode[]; items: ItemNode[] } {
-  if (g.mode === "free") return { groups: [], items: [] };
+/** Switch an auto group to free, keeping everything exactly where it is.
+ *  Returns true if it changed (its images then all need records). */
+export function freeze(g: GroupNode): boolean {
+  if (g.mode === "free") return false;
   g.mode = "free";
   g.hasRec = true;
-  for (const c of g.children) c.hasRec = true;
-  return { groups: [g, ...g.children], items: [...g.items] };
+  return true;
 }
 
-/** Back to Auto: images reflow in name order. */
+/** Back to tidy rows, in name order, at the group's current width. */
 export function tidy(g: GroupNode) {
   g.mode = "auto";
+  g.hasRec = true;
   g.items.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: "base" }));
   for (const it of g.items) {
     it.rot = 0;
     it.fx = false;
     it.fy = false;
+    it.z = 0;
   }
 }
 
-/** Deepest box whose area contains the point. */
+const contains = (g: GroupNode, x: number, y: number) => x >= g.wx && x <= g.wx + g.w && y >= g.wy && y <= g.wy + g.h;
+
+/** The smallest group frame under the point (frames can overlap). */
 export function groupAt(board: Board, x: number, y: number): GroupNode | null {
   let hit: GroupNode | null = null;
   for (const g of board.drawGroups) {
-    if (x >= g.wx && x <= g.wx + g.w && y >= g.wy && y <= g.wy + g.h) {
-      if (!hit || g.depth >= hit.depth) hit = g;
-    }
+    if (contains(g, x, y) && (!hit || g.w * g.h < hit.w * hit.h)) hit = g;
+  }
+  return hit;
+}
+
+/** A group whose name strip is under the point: grabbing it moves the group. */
+export function headerAt(board: Board, x: number, y: number): GroupNode | null {
+  let hit: GroupNode | null = null;
+  for (const g of board.drawGroups) {
+    if (x >= g.wx && x <= g.wx + g.w && y >= g.wy && y <= g.wy + HEADER && (!hit || g.w * g.h < hit.w * hit.h)) hit = g;
   }
   return hit;
 }
@@ -383,18 +438,21 @@ export function itemAt(board: Board, x: number, y: number): ItemNode | null {
   return null;
 }
 
-export function isAncestor(a: GroupNode, b: GroupNode | null): boolean {
-  for (let g = b; g; g = g.parent) if (g === a) return true;
-  return false;
-}
-
 export function boardBounds(board: Board) {
-  const r = board.root;
-  return { x: r.wx, y: r.wy, w: r.w, h: r.h };
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const g of board.drawGroups) {
+    x0 = Math.min(x0, g.wx);
+    y0 = Math.min(y0, g.wy);
+    x1 = Math.max(x1, g.wx + g.w);
+    y1 = Math.max(y1, g.wy + g.h);
+  }
+  if (x0 === Infinity) return { x: 0, y: 0, w: 1000, h: 600 };
+  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
 export function matchesQuery(it: ItemNode, terms: string[]): boolean {
   if (!terms.length) return true;
-  const hay = `${it.path} ${it.img.ext} ${it.img.width}x${it.img.height} ${it.img.width >= it.img.height ? "landscape" : "portrait"}`.toLowerCase();
+  const shape = it.kind === "file" ? "file" : `${it.img.width}x${it.img.height} ${it.img.width >= it.img.height ? "landscape" : "portrait"}`;
+  const hay = `${it.path} ${it.img.ext} ${shape}`.toLowerCase();
   return terms.every((t) => hay.includes(t));
 }

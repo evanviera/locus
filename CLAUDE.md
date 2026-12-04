@@ -1,12 +1,12 @@
 # Locus — notes for AI agents
 
-Folders shown as boxes on one canvas, images arranged freely inside. Tauri 2 (Rust) + React/TypeScript, part of the Forme suite. Design and decisions: `docs/plan.md`.
+One free-form canvas: each folder with files is a group you can drag anywhere, and images move, scale and rotate freely (reference-board style). Tauri 2 (Rust) + React/TypeScript, part of the Forme suite. Design and decisions: `docs/plan.md`.
 
 ## Where code lives
 
 - `src-tauri/src/` — `lib.rs` (setup, `thumb://` protocol, IPC commands), `scan.rs` (walk + header sizes), `thumbs.rs` (decode, tiers, cache, shared team previews), `layout_store.rs` (per-device layout files, merge, follow moved files), `fsops.rs` (move/copy/import), `watch.rs`, `menu.rs`, `tests.rs`.
 - `src/lib/` — `board.ts` (model + Auto/Free layout), `pack.ts`, `session.ts` (saving, undo, file moves), `mockBackend.ts` (browser build), `prefs.ts`.
-- `src/canvas/` — `renderer.ts` (WebGL2 instanced quads), `textures.ts` (atlas + tiers + load queue), `scene.ts` (camera, culling, picking, dragging, overlay).
+- `src/canvas/` — `renderer.ts` (WebGL2 instanced quads), `textures.ts` (atlas + tiers + load queue), `scene.ts` (input, dragging, camera), `draw.ts` (one frame), `overlay.ts` (DOM labels, file tiles, selection handles), `edits.ts`, `picking.ts`, `camera.ts`.
 - `src/components/` — React chrome, prop-driven.
 - `src/styles.css` — `@import` barrel; real CSS in `src/styles/*.css`.
 

@@ -15,6 +15,8 @@ export interface ImageEntry {
   height: number;
   fileId: string | null;
   onlineOnly: boolean;
+  /** "file" for anything that isn't a picture: shown as a tile that opens it. */
+  kind?: "image" | "file";
 }
 
 /** A thumbnail and, when the file is on disk, its pixel size. */
@@ -55,13 +57,16 @@ export interface ItemRec {
 
 export type GroupMode = "auto" | "free";
 
-/** Stored per folder box. x/y are relative to the parent box's content origin. */
+/** Stored per folder group. x/y is where the group's contents start on the
+ *  canvas; w/h is its frame. `canvas: 2` marks the free-canvas layout (0.2+);
+ *  older records held nested positions and only their mode is still used. */
 export interface GroupRec {
   x: number;
   y: number;
   w: number;
   h: number;
   mode: GroupMode;
+  canvas?: number;
 }
 
 export type Stamped<T> = T & { t: number; by: string };

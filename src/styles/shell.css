@@ -250,3 +250,7 @@
   color: var(--chrome-muted);
   font-size: var(--ui-text-xs);
 }
+
+.tree-parent {
+  color: var(--chrome-muted);
+}

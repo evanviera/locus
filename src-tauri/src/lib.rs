@@ -128,6 +128,11 @@ fn move_image(state: State<AppState>, from: String, to_folder: String, copy: boo
 }
 
 #[tauri::command]
+fn rename_path(state: State<AppState>, path: String, name: String) -> Result<String, String> {
+    fsops::rename(&current_root(&state)?, &path, &name)
+}
+
+#[tauri::command]
 fn import_files(state: State<AppState>, sources: Vec<String>, to_folder: String) -> Result<Vec<String>, String> {
     fsops::import(&current_root(&state)?, &sources, &to_folder)
 }
@@ -203,17 +208,26 @@ fn parse_thumb(state: &AppState, uri_path: &str) -> Result<(thumbs::Tier, PathBu
 
 /// Serves the image and, for the small tier, its pixel size in `X-Image-Size`
 /// so the board learns the shape of files that were online-only at scan time.
+///
+/// Decoders can panic on unusual files (odd PSDs, truncated images). A panic
+/// inside a rayon job aborts the whole app, so it is caught here and the image
+/// just shows as a plain tile.
 fn serve_thumb(state: &AppState, tier: thumbs::Tier, root: &Path, path: &Path) -> http::Response<Vec<u8>> {
-    match thumbs::get_for_board(root, path, tier, &state.cache_dir) {
-        Ok(t) => {
-            let size = if tier == thumbs::Tier::Small { state.dims.size_of(path) } else { None };
-            respond(200, t.mime, t.bytes, size)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        match thumbs::get_for_board(root, path, tier, &state.cache_dir) {
+            Ok(t) => {
+                let size = if tier == thumbs::Tier::Small { state.dims.size_of(path) } else { None };
+                respond(200, t.mime, t.bytes, size)
+            }
+            Err(e) => respond(404, "text/plain", e.into_bytes(), None),
         }
-        Err(e) => respond(404, "text/plain", e.into_bytes(), None),
-    }
+    }))
+    .unwrap_or_else(|_| respond(415, "text/plain", b"This file couldn't be read".to_vec(), None))
 }
 
 pub fn run() {
+    // Belt and braces: a panic in any thumbnail job must never take the app down.
+    let _ = rayon::ThreadPoolBuilder::new().panic_handler(|_| {}).build_global();
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
@@ -228,6 +242,7 @@ pub fn run() {
                 cloud: rayon::ThreadPoolBuilder::new()
                     .num_threads(6)
                     .thread_name(|i| format!("locus-cloud-{i}"))
+                    .panic_handler(|_| {})
                     .build()
                     .expect("cloud thread pool"),
             });
@@ -265,6 +280,7 @@ pub fn run() {
             save_layout,
             compact_layout,
             move_image,
+            rename_path,
             import_files,
             create_folder,
             reveal,

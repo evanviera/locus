@@ -12,34 +12,34 @@ export interface FolderColors {
   raised: RGBA;
 }
 
-/** One folder box in the current hierarchy style.
- *  tint:  depth steps through three surface greys (the original look)
- *  frames: one fill, every box outlined; top-level boxes get a heavier line
- *  bars:  every box has a header bar, darker for top-level folders
- *  alternate: fills alternate light/dark by depth so neighbours always differ */
+/** One folder group's frame in the chosen style. Groups float side by side
+ *  on the canvas, so every style only has to separate a group from the
+ *  background and give its name strip a place.
+ *  frames:    one fill, outlined (default)
+ *  bars:      the name strip is a darker bar
+ *  alternate: neighbours alternate between two shades
+ *  tint:      a plain shaded area, no outline */
 export function drawFolder(r: Renderer, colors: FolderColors, style: FolderStyle, g: GroupNode, px: number) {
-  const { boxes, border, raised, bg } = colors;
+  const { boxes, border, raised } = colors;
   const radius = Math.min(6 * px, g.w / 2, g.h / 2);
   const rect = (x: number, y: number, w: number, h: number, c: RGBA, rad = radius) =>
     r.push(x + w / 2, y + h / 2, w / 2, h / 2, 0, false, false, null, 0, MODE_SOLID, c, rad);
   if (style === "frames") {
-    const line = (g.depth === 1 ? 2 : 1) * px;
-    if (g.depth > 0) rect(g.wx, g.wy, g.w, g.h, border);
+    const line = px;
+    rect(g.wx, g.wy, g.w, g.h, border);
     rect(g.wx + line, g.wy + line, g.w - line * 2, g.h - line * 2, boxes[0], Math.max(0, radius - line));
     return;
   }
   if (style === "bars") {
-    rect(g.wx, g.wy, g.w, g.h, g.depth === 0 ? boxes[0] : boxes[1]);
-    if (g.depth > 0) {
-      const bar = Math.min(HEADER - 8, g.h);
-      rect(g.wx, g.wy, g.w, bar, g.depth === 1 ? border : raised);
-      rect(g.wx, g.wy + bar / 2, g.w, bar / 2, g.depth === 1 ? border : raised, 0);
-    }
+    rect(g.wx, g.wy, g.w, g.h, boxes[1]);
+    const bar = Math.min(HEADER - 6, g.h);
+    rect(g.wx, g.wy, g.w, bar, border);
+    rect(g.wx, g.wy + bar / 2, g.w, bar / 2, border, 0);
     return;
   }
   if (style === "alternate") {
-    rect(g.wx, g.wy, g.w, g.h, g.depth === 0 ? boxes[0] : g.depth % 2 === 1 ? raised : bg);
+    rect(g.wx, g.wy, g.w, g.h, g.index % 2 ? raised : boxes[1]);
     return;
   }
-  rect(g.wx, g.wy, g.w, g.h, boxes[Math.min(g.depth, 2)]);
+  rect(g.wx, g.wy, g.w, g.h, boxes[1]);
 }

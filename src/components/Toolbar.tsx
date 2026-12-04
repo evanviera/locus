@@ -4,6 +4,7 @@ import { FOLDER_STYLES, FOLDER_STYLE_NAMES, THEMES, THEME_NAMES, type FolderStyl
 interface Props {
   name: string;
   images: number;
+  files: number;
   folders: number;
   people: number;
   missing: number;
@@ -34,7 +35,8 @@ export function Toolbar(p: Props) {
       <div className="toolbar-title">
         <span className="board-name">{p.name}</span>
         <span className="board-meta">
-          {p.images.toLocaleString()} images · {p.folders.toLocaleString()} folders
+          {p.images.toLocaleString()} images
+          {p.files > 0 && ` · ${p.files.toLocaleString()} other files`} · {p.folders.toLocaleString()} folders
           {p.people > 1 && ` · ${p.people} people`}
           {p.missing > 0 && ` · ${p.missing} missing`}
         </span>

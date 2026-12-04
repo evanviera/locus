@@ -1,6 +1,6 @@
 import type { Backend } from "../ipc";
 import type { BoardPayload, GroupRec, ItemRec, LayoutDoc, Stamped } from "../types";
-import { type Board, type GroupNode, type ItemNode, buildBoard, contentOrigin, groupRec, itemRec, layoutBoard } from "./board.js";
+import { type Board, type GroupNode, type ItemNode, GAP, PAD, buildBoard, freeze, groupRec, itemRec, layoutBoard, pinAll } from "./board.js";
 import type { Change, Snapshot } from "../canvas/scene";
 import { applySnapshot } from "../canvas/scene.js";
 
@@ -25,17 +25,20 @@ export class Session {
   private saveTimer = 0;
   private undoStack: UndoEntry[] = [];
   private redoStack: UndoEntry[] = [];
+  /** Folders made on this board this session: shown even while empty, so
+   *  there is somewhere to drop images into. */
+  private keepEmpty = new Set<string>();
   onBoard: (board: Board, keepCamera: boolean) => void = () => {};
   onNotice: (text: string, undo?: () => void) => void = () => {};
   /** Ask the person before anything changes on disk. Resolves to null on cancel. */
-  ask: (q: { title: string; body?: string; confirm: string; input?: string }) => Promise<string | null> = async () => "yes";
+  ask: (q: { title: string; body?: string; confirm: string; input?: string; select?: number }) => Promise<string | null> = async () => "yes";
 
   constructor(private backend: Backend, readonly root: string, payload: BoardPayload) {
     this.own = payload.own;
     this.clock = Math.max(payload.layout.clock, payload.own.clock);
     this.people = payload.layout.people;
     this.missing = Object.keys(payload.layout.missing).length;
-    this.board = buildBoard(payload.scan, payload.layout, this.readSeen());
+    this.board = buildBoard(payload.scan, payload.layout, this.readSeen(), undefined, this.keepEmpty);
     this.markSeen();
     this.persistUnplaced();
   }
@@ -58,8 +61,8 @@ export class Session {
     }
   }
 
-  /** Images placed for the first time in Free boxes, and boxes that moved to
-   *  a new folder, get records so teammates see the same placement. */
+  /** Images placed for the first time in free groups, and groups given a
+   *  place on the canvas, get records so teammates see the same board. */
   private persistUnplaced() {
     const items = [...this.board.items.values()].filter((it) => it.autoPlaced);
     const groups = [...this.board.groups.values()].filter((g) => g.autoPlaced);
@@ -103,6 +106,7 @@ export class Session {
   // ---------- edits and undo ----------
 
   edit(change: Change, label = "Edit") {
+    this.persistUnplaced();
     const persist = (s: Snapshot) => {
       applySnapshot(this.board, s);
       this.write(s.items.keys(), s.groups.keys());
@@ -134,15 +138,15 @@ export class Session {
 
   // ---------- files on disk ----------
 
-  /** Move (or copy, with Alt) images into another folder's box. Their size,
-   *  rotation and flip carry over; they land where they were dropped. */
-  /** Returns false if nothing moved (cancelled or failed). A redo passes
+  /** Move (or copy, with Alt) files into another folder's group. Their size,
+   *  rotation and flip carry over; they land where they were dropped.
+   *  Returns false if nothing moved (cancelled or failed). A redo passes
    *  `record: false` because its undo entry already exists. */
-  async moveFiles(items: ItemNode[], to: GroupNode, copy: boolean, dropAt: { x: number; y: number }, record = true): Promise<boolean> {
+  async moveFiles(items: ItemNode[], to: GroupNode, copy: boolean, dropAt: { x: number; y: number }, record = true, confirmed = false): Promise<boolean> {
     if (!items.length) return false;
-    const what = items.length === 1 ? `“${items[0].img.name}”` : `${items.length.toLocaleString()} images`;
+    const what = items.length === 1 ? `“${items[0].img.name}”` : `${items.length.toLocaleString()} files`;
     const where = to.name || "the board folder";
-    const sure = await this.ask({
+    const sure = confirmed || await this.ask({
       title: `${copy ? "Copy" : "Move"} ${what} to “${where}”?`,
       body: copy
         ? `This makes ${items.length === 1 ? "a copy of the file" : "copies of the files"} in ${to.path || "the board folder"} on disk.`
@@ -151,15 +155,14 @@ export class Session {
     });
     if (!sure) return false;
     const done: { from: string; to: string; fromFolder: string; rec: ItemRec }[] = [];
-    const origin = contentOrigin(to);
     const anchor = items[0];
     for (const it of items) {
       try {
         const dest = await this.backend.moveImage(it.path, to.path, copy);
         const rec: ItemRec = {
           ...itemRec(it),
-          x: dropAt.x - origin.x + (it.x - anchor.x) - anchor.w / 2,
-          y: dropAt.y - origin.y + (it.y - anchor.y) - anchor.w / anchor.aspect / 2
+          x: dropAt.x - to.x + (it.wx - anchor.wx) - anchor.w / 2,
+          y: dropAt.y - to.y + (it.wy - anchor.wy) - anchor.w / anchor.aspect / 2
         };
         done.push({ from: it.path, to: dest, fromFolder: it.group.path, rec });
       } catch (e) {
@@ -167,9 +170,11 @@ export class Session {
       }
     }
     if (!done.length) return false;
-    // Placing images by hand makes the target a Free box.
-    if (to.mode === "auto") {
-      to.mode = "free";
+    // Placing files by hand makes the target hold its images where they are,
+    // and fixes every group's place so nothing shifts on the reload.
+    pinAll(this.board);
+    this.persistUnplaced();
+    if (freeze(to)) {
       this.write([], [to]);
       for (const it of to.items) this.own.items[it.path] = this.stamp<ItemRec>(itemRec(it));
     }
@@ -183,7 +188,7 @@ export class Session {
     const undo = async () => {
       if (!copy) {
         const back = await this.ask({
-          title: `Move ${done.length === 1 ? `“${items[0].img.name}”` : `${done.length.toLocaleString()} images`} back?`,
+          title: `Move ${done.length === 1 ? `“${items[0].img.name}”` : `${done.length.toLocaleString()} files`} back?`,
           body: `This moves ${done.length === 1 ? "the file" : "the files"} on disk back to where ${done.length === 1 ? "it was" : "they were"}.`,
           confirm: "Move back"
         });
@@ -205,17 +210,132 @@ export class Session {
     const redo = () =>
       this.moveFiles(done.map((d) => this.board.items.get(d.from)).filter((x): x is ItemNode => !!x), to, copy, dropAt, false);
     if (record) this.push({ label: verb, undo, redo });
-    this.onNotice(`${verb} ${done.length === 1 ? items[0].img.name : `${done.length} images`} to ${to.name || "the board folder"}.`, () => void this.undo());
+    this.onNotice(`${verb} ${done.length === 1 ? items[0].img.name : `${done.length} files`} to ${to.name || "the board folder"}.`, () => void this.undo());
     return true;
   }
 
-  async createFolder(parent: GroupNode, name: string) {
+  async createFolder(parent: { path: string }, name: string): Promise<string | null> {
     try {
-      await this.backend.createFolder(parent.path, name);
+      const path = await this.backend.createFolder(parent.path, name);
+      this.keepEmpty.add(path);
       await this.reload(true);
+      return path;
     } catch (e) {
       this.onNotice(String(e));
+      return null;
     }
+  }
+
+  /** Where files sent to a folder from the menu land: under what it holds. */
+  belowContents(to: GroupNode, first: ItemNode) {
+    return { x: to.wx + PAD + first.w / 2, y: to.wy + to.h + GAP * 3 + first.w / first.aspect / 2 };
+  }
+
+  /** Make a folder next to the selection's folder and move the selection
+   *  into it, keeping where everything sits on the canvas. One question
+   *  covers both steps; undo moves the files back. */
+  async groupIntoNewFolder(items: ItemNode[]) {
+    if (!items.length) return;
+    const parent = items[0].group;
+    const name = await this.ask({
+      title: `Put ${items.length === 1 ? `“${items[0].img.name}”` : `${items.length.toLocaleString()} files`} in a new folder`,
+      body: `This makes a folder inside ${parent.path || "the board folder"} and moves ${items.length === 1 ? "the file" : "the files"} into it on disk. You can undo the move.`,
+      input: "New folder",
+      confirm: "Create and move"
+    });
+    if (!name) return;
+    const left = Math.min(...items.map((it) => it.minX));
+    const top = Math.min(...items.map((it) => it.minY));
+    const anchor = items[0];
+    const at = { x: anchor.wx + anchor.ww / 2, y: anchor.wy + anchor.wh / 2 };
+    const paths = items.map((it) => it.path);
+    const path = await this.createFolder(parent, name);
+    const to = path ? this.board.groups.get(path) : null;
+    if (!to) return;
+    // The new group starts where the selection was.
+    pinAll(this.board);
+    to.x = left;
+    to.y = top;
+    to.hasRec = true;
+    layoutBoard(this.board);
+    this.write([], [to]);
+    const fresh = paths.map((p) => this.board.items.get(p)).filter((x): x is ItemNode => !!x);
+    await this.moveFiles(fresh, to, false, at, true, true);
+  }
+
+  // ---------- renaming ----------
+
+  async renameFile(it: ItemNode) {
+    const dot = it.img.name.lastIndexOf(".");
+    const name = await this.ask({
+      title: `Rename “${it.img.name}”`,
+      body: "This renames the file on disk. Everyone who shares this folder will see the change.",
+      input: it.img.name,
+      select: dot > 0 ? dot : undefined,
+      confirm: "Rename"
+    });
+    if (name && name !== it.img.name) await this.renameRecorded(it.path, name, false);
+  }
+
+  async renameFolder(g: GroupNode) {
+    if (!g.path) return;
+    const name = await this.ask({
+      title: `Rename the folder “${g.name}”`,
+      body: "This renames the folder on disk. Everyone who shares this folder will see the change.",
+      input: g.name,
+      confirm: "Rename"
+    });
+    if (name && name !== g.name) await this.renameRecorded(g.path, name, true);
+  }
+
+  private async renameRecorded(from: string, name: string, folder: boolean) {
+    const oldName = from.split("/").pop()!;
+    const to = await this.rename(from, name, folder);
+    if (!to) return;
+    const undo = async () => {
+      const back = await this.ask({ title: `Rename “${name}” back to “${oldName}”?`, body: "This renames it on disk again.", confirm: "Rename back" });
+      if (!back) return false;
+      return (await this.rename(to, oldName, folder)) !== null;
+    };
+    const redo = async () => (await this.rename(from, name, folder)) !== null;
+    this.push({ label: "Rename", undo, redo });
+    this.onNotice(`Renamed ${oldName} to ${name}.`, () => void this.undo());
+  }
+
+  /** Rename on disk and carry every layout record along, so nothing moves. */
+  private async rename(from: string, name: string, folder: boolean): Promise<string | null> {
+    let to: string;
+    try {
+      to = await this.backend.renamePath(from, name);
+    } catch (e) {
+      this.onNotice(`Couldn't rename ${from.split("/").pop()}. ${String(e)}`);
+      return null;
+    }
+    const swap = (p: string) => (p === from ? to : folder && p.startsWith(`${from}/`) ? to + p.slice(from.length) : null);
+    pinAll(this.board);
+    this.persistUnplaced();
+    for (const it of this.board.items.values()) {
+      const next = swap(it.path);
+      if (!next) continue;
+      this.tombstone(it.path);
+      this.own.items[next] = this.stamp<ItemRec>({ ...itemRec(it), name: next.split("/").pop() });
+    }
+    if (folder) {
+      for (const g of this.board.groups.values()) {
+        const next = swap(g.path);
+        if (next) this.own.groups[next] = this.stamp<GroupRec>(groupRec(g));
+      }
+      for (const p of [...this.keepEmpty]) {
+        const next = swap(p);
+        if (next) {
+          this.keepEmpty.delete(p);
+          this.keepEmpty.add(next);
+        }
+      }
+    }
+    await this.flush();
+    await this.reload(true);
+    return to;
   }
 
   /** Rescan the disk and merge everyone's layout again. */
@@ -229,7 +349,7 @@ export class Session {
     this.own = { ...payload.own, items: { ...payload.own.items, ...this.own.items }, groups: { ...payload.own.groups, ...this.own.groups } };
     const seen = new Set(this.board.items.keys());
     const prev = this.board;
-    this.board = buildBoard(payload.scan, payload.layout, seen, prev);
+    this.board = buildBoard(payload.scan, payload.layout, seen, prev, this.keepEmpty);
     // New-file dots that were showing stay until the board is reopened.
     for (const it of this.board.items.values()) if (prev.items.get(it.path)?.isNew) it.isNew = true;
     layoutBoard(this.board);
