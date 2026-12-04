@@ -2,6 +2,16 @@
 
 Working name: **Locus** (see Names; not final). Status: plan only, no code yet. Written Nov 13 2026, updated the same day with Evan's decisions: shared layouts, moving files between boxes, and team use on Google Drive and Dropbox.
 
+## 0. Dec 4 2026: free canvas (0.2)
+
+Evan found the nested boxes unusable and asked for a reference-board feel. What changed from the plan below:
+- **No nesting.** Each folder that holds files is one group floating on the canvas, labelled with its path ("Characters / Heroes / Boy"). Folders with no files of their own (empty, or only subfolders) are skipped.
+- **Images go anywhere.** Drag them out of the rows; a group's frame is drawn around wherever its images are. Scale from any corner (one image or a whole selection), rotate, flip, "Arrange in rows", "Make the same size".
+- **Groups move by their name.** Drag the name strip; click it to select everything in the folder.
+- **Double-click zooms** to an image (again, or Esc, zooms back). The full-size viewer is on Enter and the context menu.
+- **Other files** (PDF, MP4, XLSX, ...) are tiles with the extension and a link that opens the file.
+- Kept: dropping on another folder's group moves the file on disk (confirm + undo), per-person layout files, Auto rows until someone touches a group. Group records now carry `canvas: 2`; 0.1 nested positions are ignored (their mode is kept).
+
 ## 1. The idea in one paragraph
 
 Open any folder and see every image under it on one infinite canvas. Each folder is a box, and its subfolders are boxes inside it, laid out like a disk-space map. Inside a box you arrange freely: move, resize, rotate, flip, stack. Nothing gets packaged. The images stay where they are on disk, and the arrangement lives in a small hidden folder next to them, shared with everyone who opens the same folder. If someone moves a file in Finder or Explorer, the image moves to its new box the next time you look. For a studio that keeps pre-production art in deep folder trees, this replaces clicking through subfolders with seeing the whole tree at once, and organizing it by hand when you want to.

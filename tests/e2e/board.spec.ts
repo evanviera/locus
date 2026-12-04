@@ -40,11 +40,68 @@ async function drag(page: Page, from: { x: number; y: number }, to: { x: number;
   if (alt) await page.keyboard.up("Alt");
 }
 
-test("shows every folder as a box with its name and count", async ({ page }) => {
+test("shows each folder with files as a group, and skips empty folders", async ({ page }) => {
   await open(page);
   await expect(page.locator(".group-label:not([hidden])").first()).toBeVisible();
-  await expect(page.getByRole("navigation", { name: "Folders" }).getByText("Storyboards")).toBeVisible();
-  await expect(page.getByTestId("stats")).toContainText("300 visible");
+  const nav = page.getByRole("navigation", { name: "Folders" });
+  await expect(nav.getByRole("button", { name: /Seq 020/ })).toBeVisible();
+  await expect(nav.getByRole("button", { name: /Exports/ })).toHaveCount(0);
+  // "Characters" only holds other folders, so it isn't a group of its own.
+  await expect(nav.getByRole("button", { name: /^Characters\s*\d/ })).toHaveCount(0);
+  await expect(page.getByText("4 other files")).toBeVisible();
+  await expect(page.getByTestId("stats")).toContainText("304 visible");
+});
+
+test("a file that isn't a picture is a tile whose name opens it", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: /^Props/ }).click();
+  await page.waitForTimeout(500);
+  const link = page.getByRole("button", { name: "props list.xlsx" });
+  await expect(link).toBeVisible();
+  await expect(page.locator(".file-tile .file-ext").first()).toHaveText("XLSX");
+  await link.click();
+  expect(await page.evaluate(() => (globalThis as unknown as { __opened?: string[] }).__opened)).toEqual(["Props/props list.xlsx"]);
+});
+
+test("double-clicking an image zooms to it, and again zooms back", async ({ page }) => {
+  await open(page);
+  const cam = () => page.evaluate(() => ({ ...(window as unknown as { __locus: Hook }).__locus.scene.cam }));
+  const start = await cam();
+  const c = await centerOf(page, "Mood/mood_003.jpg");
+  await page.mouse.dblclick(c.x, c.y);
+  await page.waitForTimeout(500);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  const zoomed = await cam();
+  expect(zoomed.zoom).toBeGreaterThan(start.zoom * 4);
+  await page.mouse.dblclick(720, 450);
+  await page.waitForTimeout(500);
+  expect((await cam()).zoom).toBeCloseTo(start.zoom, 5);
+});
+
+test("a folder's name drags the whole group, and the spot is saved", async ({ page }) => {
+  await open(page);
+  const label = page.locator(".group-label:not([hidden])", { hasText: /^Mood/ });
+  const box = (await label.boundingBox())!;
+  const before = await centerOf(page, "Mood/mood_001.jpg");
+  await drag(page, { x: box.x + 10, y: box.y + 8 }, { x: box.x + 160, y: box.y + 90 });
+  const after = await centerOf(page, "Mood/mood_001.jpg");
+  expect(after.x - before.x).toBeCloseTo(150, 0);
+  expect(after.y - before.y).toBeCloseTo(82, 0);
+  const saved = await page.evaluate(() => (window as unknown as { __locus: Hook }).__locus.session.own.groups["Mood"]);
+  expect(saved).toBeTruthy();
+});
+
+test("a corner handle scales the selected image", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: /^Mood/ }).click();
+  await page.waitForTimeout(500);
+  const c = await centerOf(page, "Mood/mood_002.jpg");
+  await page.mouse.click(c.x, c.y);
+  const width = () => page.evaluate(() => (window as unknown as { __locus: Hook }).__locus.session.board.items.get("Mood/mood_002.jpg")!.ww);
+  const w0 = await width();
+  const h = (await page.locator('.sel-frame .sel-handle[data-corner="se"]').boundingBox())!;
+  await drag(page, { x: h.x + 5, y: h.y + 5 }, { x: h.x + 120, y: h.y + 80 });
+  expect(await width()).toBeGreaterThan(w0 * 1.2);
 });
 
 test("search dims the rest and Enter flies to each match", async ({ page }) => {
@@ -59,7 +116,7 @@ test("search dims the rest and Enter flies to each match", async ({ page }) => {
   expect(selected[0]).toContain("Seq 020");
 });
 
-test("dragging an image inside its box makes the box Free and saves the spot", async ({ page }) => {
+test("dragging an image makes its group hold images where they're put, and saves the spot", async ({ page }) => {
   await open(page);
   await page.getByRole("button", { name: /^Mood/ }).click();
   await page.waitForTimeout(300);
@@ -103,13 +160,13 @@ test("dropping an image on another folder asks first, moves the file, and Undo m
 test("a board of 3,000 images opens and stays interactive", async ({ page }) => {
   const started = Date.now();
   await open(page, 3000);
-  await expect(page.getByTestId("stats")).toContainText("3,000 visible");
+  await expect(page.getByTestId("stats")).toContainText("3,004 visible");
   const opened = Date.now() - started;
   console.log(`3,000 images on screen in ${opened} ms (software rendering)`);
   const box = (await page.getByTestId("canvas").boundingBox())!;
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   for (let i = 0; i < 10; i += 1) await page.mouse.wheel(0, -120);
-  await expect(page.getByTestId("stats")).not.toContainText("3,000 visible");
+  await expect(page.getByTestId("stats")).not.toContainText("3,004 visible");
 });
 
 test("online-only images download by themselves and take their real shape", async ({ page }) => {
@@ -119,7 +176,11 @@ test("online-only images download by themselves and take their real shape", asyn
   await expect(status).toBeVisible();
   await expect(status).toContainText("left");
 
-  // Pausing stops the background downloads; resuming finishes them.
+  // Pausing stops the background downloads (images big on screen still
+  // load, so zoom out first); resuming finishes them.
+  const box = (await page.getByTestId("canvas").boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  for (let i = 0; i < 4; i += 1) await page.mouse.wheel(0, 120);
   await status.getByRole("button", { name: "Pause" }).click();
   await expect(status).toContainText("Downloads paused");
   await page.waitForTimeout(600); // downloads already running finish
@@ -132,7 +193,7 @@ test("online-only images download by themselves and take their real shape", asyn
   // Every image now has its real size and a non-square shape where it should.
   const shapes = await page.evaluate(() => {
     const { session } = (window as unknown as { __locus: { session: { board: { items: Map<string, { aspect: number; img: { width: number; height: number; onlineOnly: boolean } }> } } } }).__locus;
-    const all = [...session.board.items.values()];
+    const all = [...session.board.items.values()].filter((it) => (it as { kind?: string }).kind !== "file");
     return {
       unknown: all.filter((it) => !it.img.width).length,
       wrong: all.filter((it) => Math.abs(it.aspect - it.img.width / it.img.height) > 0.02).length,

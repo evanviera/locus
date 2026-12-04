@@ -1,22 +1,31 @@
 import {
-  type Board, type GroupNode, type ItemNode, HEADER, PAD, boardBounds, freeze, groupAt, isAncestor,
-  itemAt, layoutBoard, matchesQuery, placeItemWorld
+  type Board, type GroupNode, type ItemNode, boardBounds, freeze, groupAt, headerAt, itemAt, layoutBoard,
+  layoutGroup, matchesQuery, pinAll
 } from "../lib/board.js";
 import type { Loader } from "./textures";
 import { TextureStore } from "./textures.js";
-import { drawFolder } from "./folders.js";
-import { type Camera, type RGBA, MODE_ATLAS, MODE_DOT, MODE_SINGLE, MODE_SOLID, Renderer, parseColor } from "./renderer.js";
+import { drawBoard } from "./draw.js";
+import { type Change, type Snapshot, applySnapshot, beforeEdit, snapshot } from "./edits.js";
 
-// The interactive canvas: camera, culling, level of detail, picking, dragging,
-// and the thin DOM layer on top (folder names, selection handles). React owns
-// the chrome around it; this class owns everything inside the canvas.
+export { type Change, type Snapshot, applySnapshot, snapshot };
+import { Overlay, selectionBounds } from "./overlay.js";
+import { cameraFor, ease, glide } from "./camera.js";
+import { type Rect, anchorFor, dropTargetAt } from "./picking.js";
+import { type Camera, type RGBA, Renderer, parseColor } from "./renderer.js";
+
+// The interactive canvas: camera, culling, level of detail, picking and
+// dragging. Everything is free-form: images and folder groups go anywhere,
+// images scale from any corner, and a group's frame follows its images.
+// React owns the chrome around it; this class owns everything inside.
 
 export interface SceneEvents {
-  /** Layout changed for these images/boxes (persist + push undo). */
+  /** Layout changed for these images/groups (persist + push undo). */
   edit(change: Change): void;
-  /** An image was dropped onto another folder's box. */
+  /** Images were dropped onto another folder's group. */
   moveFiles(items: ItemNode[], to: GroupNode, copy: boolean, dropAt: { x: number; y: number }): void;
   openViewer(item: ItemNode): void;
+  /** Open a file in its default app (files that aren't pictures). */
+  openFile(item: ItemNode): void;
   contextMenu(target: ItemNode | GroupNode | null, screen: { x: number; y: number }): void;
   selectionChanged(count: number): void;
   stats(s: { visible: number; drawCalls: number; fps: number; atlas: number; loading: boolean }): void;
@@ -28,37 +37,13 @@ export interface SceneEvents {
 
 export type HierarchyStyle = import("../lib/prefs").FolderStyle;
 
-export interface Snapshot {
-  items: Map<ItemNode, Pick<ItemNode, "x" | "y" | "w" | "rot" | "fx" | "fy" | "z">>;
-  groups: Map<GroupNode, Pick<GroupNode, "x" | "y" | "w" | "h" | "mode">>;
-}
-
-export interface Change {
-  before: Snapshot;
-  after: Snapshot;
-}
-
 type Drag =
   | { kind: "pan"; sx: number; sy: number; cx: number; cy: number }
-  | { kind: "items"; sx: number; sy: number; moved: boolean; before: Snapshot; starts: Map<ItemNode, { x: number; y: number }>; frozen: boolean }
+  | { kind: "items"; sx: number; sy: number; moved: boolean; before: Snapshot | null; starts: Map<ItemNode, { x: number; y: number }>; frames: Map<GroupNode, Rect> | null }
   | { kind: "group"; g: GroupNode; sx: number; sy: number; ox: number; oy: number; before: Snapshot; moved: boolean }
-  | { kind: "group-resize"; g: GroupNode; before: Snapshot }
-  | { kind: "scale"; it: ItemNode; before: Snapshot; d0: number; w0: number }
+  | { kind: "scale"; items: ItemNode[]; before: Snapshot; ax: number; ay: number; d0: number; starts: Map<ItemNode, { cx: number; cy: number; w: number }> }
   | { kind: "rotate"; it: ItemNode; before: Snapshot; a0: number; r0: number }
   | { kind: "marquee"; sx: number; sy: number; additive: boolean };
-
-export function snapshot(items: Iterable<ItemNode>, groups: Iterable<GroupNode>): Snapshot {
-  const s: Snapshot = { items: new Map(), groups: new Map() };
-  for (const it of items) s.items.set(it, { x: it.x, y: it.y, w: it.w, rot: it.rot, fx: it.fx, fy: it.fy, z: it.z });
-  for (const g of groups) s.groups.set(g, { x: g.x, y: g.y, w: g.w, h: g.h, mode: g.mode });
-  return s;
-}
-
-export function applySnapshot(board: Board, s: Snapshot) {
-  for (const [it, v] of s.items) Object.assign(it, v, { unplaced: false });
-  for (const [g, v] of s.groups) Object.assign(g, v, { hasRec: true });
-  layoutBoard(board);
-}
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name);
 
@@ -75,6 +60,10 @@ export class Scene {
   private dirty = true;
   private raf = 0;
   private space = false;
+  private anim: { from: Camera; to: Camera; start: number; ms: number } | null = null;
+  /** Double-click zoom: the image zoomed to and the view to return to. */
+  private zoomedOn: ItemNode | null = null;
+  private zoomBack: Camera | null = null;
   private colors = {
     bg: [0, 0, 0, 1] as RGBA,
     boxes: [] as RGBA[],
@@ -85,11 +74,9 @@ export class Scene {
     border: [0, 0, 0, 1] as RGBA,
     raised: [0, 0, 0, 1] as RGBA
   };
-  /** How folder nesting is drawn (see `drawGroup`). */
+  /** How folder groups are drawn (see `drawFolder`). */
   hierarchy: HierarchyStyle = "frames";
-  private labels = new Map<GroupNode, HTMLDivElement>();
-  private selBox: HTMLDivElement;
-  private marquee: HTMLDivElement;
+  private overlayLayer: Overlay;
   private frames: number[] = [];
   private lastBackground = 0;
   private ro: ResizeObserver;
@@ -103,7 +90,7 @@ export class Scene {
   constructor(
     private host: HTMLElement,
     private canvas: HTMLCanvasElement,
-    private overlay: HTMLElement,
+    overlay: HTMLElement,
     load: Loader,
     private events: SceneEvents
   ) {
@@ -112,9 +99,7 @@ export class Scene {
     this.textures.onChange = () => this.invalidate();
     this.textures.isCloud = (p) => this.board?.items.get(p)?.img.onlineOnly ?? false;
     this.textures.onSize = (p, w, h, exact) => this.learnSize(p, w, h, exact);
-    this.selBox = this.el("div", "sel");
-    this.selBox.innerHTML = '<span class="sel-handle" data-handle="scale"></span><span class="sel-rotate" data-handle="rotate"></span>';
-    this.marquee = this.el("div", "marquee");
+    this.overlayLayer = new Overlay(overlay);
     this.readColors();
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(host);
@@ -122,20 +107,12 @@ export class Scene {
     this.bindInput();
   }
 
-  private el(tag: string, cls: string) {
-    const e = document.createElement(tag) as HTMLDivElement;
-    e.className = cls;
-    e.hidden = true;
-    this.overlay.appendChild(e);
-    return e;
-  }
-
   /** A file that was online-only at scan time has arrived: give it its real
    *  shape. Layout is redone at most a few times a second while downloads run,
    *  and never in the middle of a drag. */
   private learnSize(path: string, w: number, h: number, exact: boolean) {
     const it = this.board?.items.get(path);
-    if (!it || w <= 0 || h <= 0) return;
+    if (!it || it.kind === "file" || w <= 0 || h <= 0) return;
     if (exact) {
       it.img.width = w;
       it.img.height = h;
@@ -153,15 +130,15 @@ export class Scene {
   private applySizes() {
     this.resizeTimer = 0;
     if (this.disposed || !this.board || !this.resized.size) return;
-    // Wait until the person stops dragging, zooming or panning: a box that
+    // Wait until the person stops dragging, zooming or panning: a group that
     // reflows under the pointer reads as the board jumping around.
-    if (this.drag || performance.now() - this.lastInput < 1500) {
+    if (this.drag || this.anim || performance.now() - this.lastInput < 1500) {
       this.resizeTimer = window.setTimeout(() => this.applySizes(), 500);
       return;
     }
     const items = [...this.resized].filter((it) => this.board!.items.get(it.path) === it);
     this.resized.clear();
-    // Boxes keep their width; only the rows inside them reflow.
+    // Groups keep their width; only the rows inside them reflow.
     for (const g of this.board.groups.values()) if (!g.hasRec) g.keepW = g.w;
     layoutBoard(this.board);
     this.invalidate();
@@ -181,7 +158,7 @@ export class Scene {
       boxes: [parseColor(css("--ui-surface-1")), parseColor(css("--ui-surface-2")), parseColor(css("--ui-surface-3"))],
       placeholder: parseColor(css("--ui-surface-hover")),
       accent: parseColor(css("--ui-accent")),
-      accentSoft: parseColor(css("--ui-accent"), 0.16),
+      accentSoft: parseColor(css("--ui-accent"), 0.12),
       offline: parseColor(css("--ui-border")),
       border: parseColor(css("--ui-border")),
       raised: parseColor(css("--ui-surface-raised"))
@@ -190,20 +167,16 @@ export class Scene {
   }
 
   setBoard(board: Board, keepCamera: boolean) {
-    const paths = new Set(board.items.keys());
-    this.textures.reserve(board.items.size);
+    const paths = new Set([...board.items.values()].filter((it) => it.kind === "image").map((it) => it.path));
+    this.textures.reserve(paths.size);
     this.textures.retain(paths);
     const old = new Set([...this.selection].map((it) => it.path));
     this.board = board;
     this.selection = new Set([...old].map((p) => board.items.get(p)).filter((x): x is ItemNode => !!x));
-    for (const [g, label] of this.labels) {
-      if (!board.groups.has(g.path) || board.groups.get(g.path) !== g) {
-        label.remove();
-        this.labels.delete(g);
-      }
-    }
+    if (this.zoomedOn) this.zoomedOn = board.items.get(this.zoomedOn.path) ?? null;
+    this.overlayLayer.prune(board);
     this.setQuery(this.query.join(" "));
-    if (!keepCamera) this.fit();
+    if (!keepCamera) this.fit(false);
     this.lastBackground = 0;
     this.invalidate();
   }
@@ -225,36 +198,67 @@ export class Scene {
     return { x: this.cam.x + sx / this.cam.zoom, y: this.cam.y + sy / this.cam.zoom };
   }
 
-  private fly(x: number, y: number, w: number, h: number, margin = 0.08) {
-    const vw = this.renderer.width;
-    const vh = this.renderer.height;
-    const zoom = Math.min(8, Math.max(0.005, Math.min(vw / (w * (1 + margin * 2)), vh / (h * (1 + margin * 2)))));
-    this.cam = { zoom, x: x + w / 2 - vw / 2 / zoom, y: y + h / 2 - vh / 2 / zoom };
+  private cameraFor(x: number, y: number, w: number, h: number, margin: number): Camera {
+    return cameraFor({ w: this.renderer.width, h: this.renderer.height }, x, y, w, h, margin);
+  }
+
+  /** Glide to a view (instant when `animate` is false). */
+  private goTo(to: Camera, animate = true) {
+    if (!animate) {
+      this.anim = null;
+      this.cam = to;
+    } else {
+      this.anim = { from: { ...this.cam }, to, start: performance.now(), ms: 240 };
+    }
     this.invalidate();
   }
 
-  fit() {
+  private stepAnimation(now: number) {
+    const a = this.anim;
+    if (!a) return;
+    const t = Math.min(1, (now - a.start) / a.ms);
+    this.cam = t >= 1 ? a.to : glide(a.from, a.to, ease(t), { w: this.renderer.width, h: this.renderer.height });
+    if (t >= 1) this.anim = null;
+    this.dirty = true;
+  }
+
+  fit(animate = true) {
     if (!this.board) return;
     const b = boardBounds(this.board);
-    this.fly(b.x, b.y, b.w, b.h, 0.03);
+    this.zoomedOn = null;
+    this.goTo(this.cameraFor(b.x, b.y, b.w, b.h, 0.03), animate);
   }
 
   fitGroup(g: GroupNode) {
-    this.fly(g.wx, g.wy, g.w, g.h, 0.04);
+    this.goTo(this.cameraFor(g.wx, g.wy, g.w, g.h, 0.04));
   }
 
   fitItems(items: ItemNode[]) {
     if (!items.length) return this.fit();
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const it of items) {
-      x0 = Math.min(x0, it.minX); y0 = Math.min(y0, it.minY);
-      x1 = Math.max(x1, it.maxX); y1 = Math.max(y1, it.maxY);
-    }
-    this.fly(x0, y0, x1 - x0, y1 - y0, items.length === 1 ? 0.06 : 0.1);
+    const b = selectionBounds(items);
+    this.goTo(this.cameraFor(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, items.length === 1 ? 0.04 : 0.1));
+  }
+
+  /** Double-click: zoom to an image; again (or Esc) goes back. */
+  toggleZoom(it: ItemNode) {
+    if (this.zoomedOn === it && this.zoomBack) return this.zoomOut();
+    if (!this.zoomedOn) this.zoomBack = { ...this.cam };
+    this.zoomedOn = it;
+    this.fitItems([it]);
+  }
+
+  /** Back to the view before the double-click zoom. False when not zoomed. */
+  zoomOut(): boolean {
+    if (!this.zoomedOn || !this.zoomBack) return false;
+    this.goTo(this.zoomBack);
+    this.zoomedOn = null;
+    this.zoomBack = null;
+    return true;
   }
 
   zoomAt(sx: number, sy: number, factor: number) {
     this.lastInput = performance.now();
+    this.anim = null;
     const before = this.toWorld(sx, sy);
     this.cam.zoom = Math.min(8, Math.max(0.005, this.cam.zoom * factor));
     this.cam.x = before.x - sx / this.cam.zoom;
@@ -297,12 +301,14 @@ export class Scene {
     if (this.disposed) return;
     this.frames.push(t);
     while (this.frames.length && t - this.frames[0] > 1000) this.frames.shift();
+    this.stepAnimation(performance.now());
     if (this.dirty) {
       this.dirty = false;
       this.draw();
     }
     this.textures.pump();
-    if (this.textures.busy) setTimeout(() => this.invalidate(), 120);
+    if (this.anim) this.invalidate();
+    else if (this.textures.busy) setTimeout(() => this.invalidate(), 120);
   }
 
   private draw() {
@@ -315,77 +321,14 @@ export class Scene {
       return;
     }
     const { cam } = this;
-    const vx0 = cam.x;
-    const vy0 = cam.y;
-    const vx1 = cam.x + r.width / cam.zoom;
-    const vy1 = cam.y + r.height / cam.zoom;
-    const px = 1 / cam.zoom; // one css pixel in world units
-
-    // Folder boxes (parents first).
-    for (const g of board.drawGroups) {
-      if (g.wx > vx1 || g.wy > vy1 || g.wx + g.w < vx0 || g.wy + g.h < vy0) continue;
-      if (g.w * cam.zoom < 2) continue;
-      drawFolder(this.renderer, this.colors, this.hierarchy, g, px);
-      if (g === this.dropTarget) {
-        const radius = Math.min(6 * px, g.w / 2, g.h / 2);
-        r.push(g.wx + g.w / 2, g.wy + g.h / 2, g.w / 2, g.h / 2, 0, false, false, null, 0, MODE_SOLID, this.colors.accentSoft, radius);
-      }
-    }
-
-    // Images: cull, choose a level of detail, request what is missing.
-    const dpr = r.dpr;
-    const dim = this.query.length > 0;
-    let visible = 0;
-    const center = { x: (vx0 + vx1) / 2, y: (vy0 + vy1) / 2 };
-    const dotR = 4 * px;
-    const dots: ItemNode[] = [];
-    for (const it of board.drawItems) {
-      if (it.minX > vx1 || it.minY > vy1 || it.maxX < vx0 || it.maxY < vy0) continue;
-      visible += 1;
-      const screen = Math.max(it.ww, it.wh) * cam.zoom * dpr;
-      const alpha = dim && !matchesQuery(it, this.query) ? 0.14 : 1;
-      const cx = it.wx + it.ww / 2;
-      const cy = it.wy + it.wh / 2;
-      const rot = (it.rot * Math.PI) / 180;
-      const dist = Math.hypot(cx - center.x, cy - center.y) * cam.zoom;
-      const prio = screen - dist * 0.02;
-      const want = screen > 300 ? "1024" : screen > 72 ? "256" : null;
-      let tex: WebGLTexture | null = null;
-      if (want) {
-        tex = this.textures.single(it.path, want);
-        if (!tex) {
-          this.textures.want(it.path, want, prio);
-          tex = want === "1024" ? this.textures.single(it.path, "256") : null;
-        }
-      }
-      const radius = Math.min(2 * px, it.ww / 4);
-      if (tex) {
-        r.push(cx, cy, it.ww / 2, it.wh / 2, rot, it.fx, it.fy, null, 0, MODE_SINGLE, [1, 1, 1, alpha], radius, tex);
-      } else {
-        const slot = this.textures.atlas.get(it.path);
-        if (slot) {
-          r.push(cx, cy, it.ww / 2, it.wh / 2, rot, it.fx, it.fy, slot.uv, slot.layer, MODE_ATLAS, [1, 1, 1, alpha], radius);
-        } else {
-          this.textures.want(it.path, "atlas", prio - 1000);
-          const c = it.img.onlineOnly ? this.colors.offline : this.colors.placeholder;
-          r.push(cx, cy, it.ww / 2, it.wh / 2, rot, false, false, null, 0, MODE_SOLID, [c[0], c[1], c[2], alpha], radius);
-        }
-      }
-      if (it.isNew && it.ww * cam.zoom > 28) dots.push(it);
-    }
-    // Unread dots for images that are new since this computer last opened the board.
-    for (const it of dots) {
-      r.push(it.wx + it.ww - dotR * 2.5, it.wy + dotR * 2.5, dotR, dotR, 0, false, false, null, 0, MODE_DOT, this.colors.accent, 0);
-    }
-    r.atlasTex = this.textures.atlasTex;
-    r.flush(cam, this.colors.bg);
+    const { visible, center } = drawBoard(r, this.textures, this.colors, board, cam, this.query, this.hierarchy, this.dropTarget);
 
     // Background fill: re-rank the rest of the board by distance every so often.
     const now = performance.now();
     if (now - this.lastBackground > 700) {
       this.lastBackground = now;
       const order = board.drawItems
-        .filter((it) => !this.textures.atlas.has(it.path))
+        .filter((it) => it.kind === "image" && !this.textures.atlas.has(it.path))
         .map((it) => ({ p: it.path, d: Math.hypot(it.wx - center.x, it.wy - center.y) }))
         .sort((a, b) => a.d - b.d)
         .map((x) => x.p);
@@ -397,82 +340,9 @@ export class Scene {
       this.events.cloudLeft(left);
     }
 
-    this.drawOverlay(vx0, vy0, vx1, vy1);
+    this.overlayLayer.draw(board, cam, { w: r.width, h: r.height }, this.selection, this.hierarchy, this.dropTarget);
     const fps = this.frames.length;
     this.events.stats({ visible, drawCalls: r.drawCalls, fps, atlas: this.textures.atlas.size, loading: this.textures.busy });
-  }
-
-  private drawOverlay(vx0: number, vy0: number, vx1: number, vy1: number) {
-    const board = this.board!;
-    const { zoom } = this.cam;
-    const seen = new Set<GroupNode>();
-    // Folder names. When headers are too small to hold them, names float as
-    // small tags; a tag is skipped if it would cover one already placed.
-    const roomy = HEADER * zoom >= 18;
-    const placed: { x: number; y: number; w: number; g: GroupNode; trail: GroupNode[] }[] = [];
-    for (const g of board.drawGroups) {
-      if (g.wx > vx1 || g.wy > vy1 || g.wx + g.w < vx0 || g.wy + g.h < vy0) continue;
-      const sw = g.w * zoom;
-      if (sw < (roomy ? 60 : 110) || g.h * zoom < 40) continue;
-      const sx = Math.max(4, (g.wx + PAD - this.cam.x) * zoom);
-      const sy = Math.max(4, (g.wy - this.cam.y) * zoom + (roomy ? (HEADER * zoom - 20) / 2 : 4));
-      const tagW = Math.min(sw - 8, 8 + (g.name.length + 4) * 7.5);
-      if (!roomy) {
-        const hit = placed.find((r) => Math.abs(r.y - sy) < 24 && sx < r.x + r.w && r.x < sx + tagW);
-        if (hit) {
-          // A folder whose box starts where its parent's does (the parent has
-          // no loose images) joins the parent's tag as a path: "Characters / Heroes".
-          const chainEnd = hit.trail[hit.trail.length - 1] ?? hit.g;
-          const atParentOrigin = g.parent === chainEnd && chainEnd.items.length === 0 && g.x === 0 && g.y === 0;
-          if (atParentOrigin && hit.trail.length < 4) {
-            hit.trail.push(g);
-            hit.w += (g.name.length + 3) * 7.5;
-          }
-          continue;
-        }
-      }
-      placed.push({ x: sx, y: sy, w: tagW, g, trail: [] });
-      seen.add(g);
-      let label = this.labels.get(g);
-      if (!label) {
-        label = document.createElement("div");
-        label.className = "group-label";
-        label.innerHTML = '<span class="name"></span><span class="count"></span>';
-        this.overlay.appendChild(label);
-        this.labels.set(g, label);
-      }
-      label.dataset.depth = String(Math.min(g.depth, 3));
-      label.dataset.style = this.hierarchy;
-      label.style.transform = `translate(${sx}px, ${sy}px)`;
-      label.style.maxWidth = `${Math.max(0, sw - 8)}px`;
-      label.classList.toggle("tag", !roomy);
-      label.hidden = false;
-    }
-    for (const p of placed) {
-      const label = this.labels.get(p.g)!;
-      const text = [p.g, ...p.trail].map((g) => g.name).join("  /  ");
-      const last = p.trail[p.trail.length - 1] ?? p.g;
-      (label.firstChild as HTMLElement).textContent = text;
-      (label.lastChild as HTMLElement).textContent = last.total.toLocaleString();
-    }
-    for (const [g, label] of this.labels) if (!seen.has(g)) label.hidden = true;
-
-    // Selection: one outline per image; handles when exactly one is selected.
-    const sel = [...this.selection];
-    this.overlay.querySelectorAll(".sel-extra").forEach((e) => e.remove());
-    this.selBox.hidden = sel.length === 0;
-    sel.forEach((it, i) => {
-      const box = i === 0 ? this.selBox : (this.overlay.appendChild(document.createElement("div")) as HTMLDivElement);
-      if (i > 0) box.className = "sel sel-extra";
-      const w = it.ww * zoom;
-      const h = it.wh * zoom;
-      const sx = (it.wx - this.cam.x) * zoom;
-      const sy = (it.wy - this.cam.y) * zoom;
-      box.style.width = `${w}px`;
-      box.style.height = `${h}px`;
-      box.style.transform = `translate(${sx}px, ${sy}px) rotate(${it.rot}deg)`;
-      box.classList.toggle("single", sel.length === 1 && w > 24);
-    });
   }
 
   // ---------- input ----------
@@ -486,13 +356,18 @@ export class Scene {
     const host = this.host;
     const signal = this.listeners.signal;
     host.addEventListener("wheel", (e) => { this.lastInput = performance.now(); this.onWheel(e); }, { passive: false, signal });
-    // Controls floating over the canvas (download status) handle their own clicks.
+    // Controls floating over the canvas (download status, file links) handle their own clicks.
     const onControl = (e: Event) => !!(e.target as HTMLElement | null)?.closest?.("[data-canvas-control]");
     host.addEventListener("pointerdown", (e) => !onControl(e) && this.onDown(e), { signal });
     host.addEventListener("pointermove", (e) => { if (this.drag) this.lastInput = performance.now(); this.onMove(e); }, { signal });
     host.addEventListener("pointerup", (e) => this.onUp(e), { signal });
-    host.addEventListener("pointercancel", () => { this.drag = null; this.marquee.hidden = true; }, { signal });
-    host.addEventListener("dblclick", (e) => this.onDouble(e), { signal });
+    host.addEventListener("pointercancel", () => { this.drag = null; this.overlayLayer.marquee.hidden = true; }, { signal });
+    host.addEventListener("dblclick", (e) => !onControl(e) && this.onDouble(e), { signal });
+    host.addEventListener("click", (e) => {
+      const open = (e.target as HTMLElement | null)?.closest?.("[data-open]") as HTMLElement | null;
+      const it = open && this.board?.items.get(open.dataset.open ?? "");
+      if (it) this.events.openFile(it);
+    }, { signal });
     host.addEventListener("contextmenu", (e) => {
       e.preventDefault();
       if (!this.board) return;
@@ -500,8 +375,13 @@ export class Scene {
       const w = this.toWorld(p.x, p.y);
       const it = itemAt(this.board, w.x, w.y);
       if (it && !this.selection.has(it)) this.select([it]);
-      this.events.contextMenu(it ?? groupAt(this.board, w.x, w.y), { x: e.clientX, y: e.clientY });
+      this.events.contextMenu(it ?? this.labelGroup(e.target) ?? groupAt(this.board, w.x, w.y), { x: e.clientX, y: e.clientY });
     }, { signal });
+  }
+
+  private labelGroup(target: EventTarget | null): GroupNode | null {
+    const label = (target as HTMLElement | null)?.closest?.(".group-label") as HTMLElement | null;
+    return label ? this.board?.groups.get(label.dataset.group ?? "") ?? null : null;
   }
 
   setSpace(down: boolean) {
@@ -511,6 +391,7 @@ export class Scene {
 
   private onWheel(e: WheelEvent) {
     e.preventDefault();
+    this.anim = null;
     const p = this.local(e);
     const lineScale = e.deltaMode === 1 ? 16 : 1;
     const dx = e.deltaX * lineScale;
@@ -526,27 +407,46 @@ export class Scene {
     }
   }
 
+  private startGroupDrag(g: GroupNode, w: { x: number; y: number }) {
+    pinAll(this.board!);
+    this.drag = { kind: "group", g, sx: w.x, sy: w.y, ox: g.x, oy: g.y, before: snapshot([], [g]), moved: false };
+  }
+
   private onDown(e: PointerEvent) {
     if (!this.board) return;
     const p = this.local(e);
     const w = this.toWorld(p.x, p.y);
-    const handle = (e.target as HTMLElement).dataset?.handle;
+    const target = e.target as HTMLElement;
+    const handle = target.dataset?.handle;
+    this.anim = null;
     this.host.setPointerCapture(e.pointerId);
     if (e.button === 1 || this.space || (e.button === 0 && e.altKey && e.shiftKey)) {
       this.drag = { kind: "pan", sx: p.x, sy: p.y, cx: this.cam.x, cy: this.cam.y };
       return;
     }
     if (e.button !== 0) return;
-    const single = this.selection.size === 1 ? [...this.selection][0] : null;
-    if (single && handle) {
-      const cx = single.wx + single.ww / 2;
-      const cy = single.wy + single.wh / 2;
-      this.freezeFor(single.group);
-      const before = snapshot([single], []);
-      if (handle === "scale") this.drag = { kind: "scale", it: single, before, d0: Math.hypot(w.x - cx, w.y - cy), w0: single.w };
-      else this.drag = { kind: "rotate", it: single, before, a0: Math.atan2(w.y - cy, w.x - cx), r0: single.rot };
+    const sel = [...this.selection];
+    if (sel.length && handle === "scale") {
+      const corner = target.dataset.corner ?? "se";
+      const anchor = anchorFor(sel, corner);
+      const before = beforeEdit(this.board, sel);
+      for (const it of sel) freeze(it.group);
+      this.drag = {
+        kind: "scale", items: sel, before, ax: anchor.x, ay: anchor.y,
+        d0: Math.max(1, Math.hypot(w.x - anchor.x, w.y - anchor.y)),
+        starts: new Map(sel.map((it) => [it, { cx: it.wx + it.ww / 2, cy: it.wy + it.wh / 2, w: it.w }]))
+      };
       return;
     }
+    if (sel.length === 1 && handle === "rotate") {
+      const it = sel[0];
+      const before = beforeEdit(this.board, sel);
+      freeze(it.group);
+      this.drag = { kind: "rotate", it, before, a0: Math.atan2(w.y - (it.wy + it.wh / 2), w.x - (it.wx + it.ww / 2)), r0: it.rot };
+      return;
+    }
+    const labelled = this.labelGroup(target);
+    if (labelled) return this.startGroupDrag(labelled, w);
     const it = itemAt(this.board, w.x, w.y);
     if (it) {
       if (e.shiftKey || e.metaKey) {
@@ -555,34 +455,16 @@ export class Scene {
         this.events.selectionChanged(this.selection.size);
       } else if (!this.selection.has(it)) this.select([it]);
       const items = [...this.selection];
-      const groups = new Set(items.map((x) => x.group));
       this.drag = {
-        kind: "items", sx: w.x, sy: w.y, moved: false, frozen: false,
-        before: snapshot(items, groups),
+        kind: "items", sx: w.x, sy: w.y, moved: false, before: null, frames: null,
         starts: new Map(items.map((x) => [x, { x: x.x, y: x.y }]))
       };
       this.invalidate();
       return;
     }
-    const g = groupAt(this.board, w.x, w.y);
-    if (g && g.parent) {
-      const corner = (g.wx + g.w - w.x) * this.cam.zoom < 18 && (g.wy + g.h - w.y) * this.cam.zoom < 18;
-      if (corner) {
-        this.drag = { kind: "group-resize", g, before: snapshot(g.items, [g, ...g.children]) };
-        return;
-      }
-      if (w.y - g.wy < HEADER) {
-        this.drag = { kind: "group", g, sx: w.x, sy: w.y, ox: g.x, oy: g.y, before: snapshot([], [g.parent, ...g.parent.children]), moved: false };
-        return;
-      }
-    }
+    const header = headerAt(this.board, w.x, w.y);
+    if (header) return this.startGroupDrag(header, w);
     this.drag = { kind: "marquee", sx: p.x, sy: p.y, additive: e.shiftKey || e.metaKey };
-  }
-
-  /** Dragging inside an Auto box turns it into a Free box, keeping positions. */
-  private freezeFor(g: GroupNode) {
-    if (g.mode === "free") return;
-    freeze(g);
   }
 
   private onMove(e: PointerEvent) {
@@ -590,6 +472,7 @@ export class Scene {
     if (!d || !this.board) return;
     const p = this.local(e);
     const w = this.toWorld(p.x, p.y);
+    const touched = new Set<GroupNode>();
     switch (d.kind) {
       case "pan":
         this.cam.x = d.cx - (p.x - d.sx) / this.cam.zoom;
@@ -599,52 +482,44 @@ export class Scene {
         const dx = w.x - d.sx;
         const dy = w.y - d.sy;
         if (!d.moved && Math.hypot(dx, dy) * this.cam.zoom < 4) return;
-        if (!d.frozen) {
-          d.frozen = true;
-          for (const it of d.starts.keys()) this.freezeFor(it.group);
-          // Bring to front inside each box.
-          for (const it of d.starts.keys()) it.z = Math.max(0, ...it.group.items.map((x) => x.z)) + 1;
+        if (!d.before) {
+          // First real movement: remember where every frame was (drop
+          // targets are judged against those), then lift the images on top.
+          d.frames = new Map(this.board.drawGroups.map((g) => [g, { x0: g.wx, y0: g.wy, x1: g.wx + g.w, y1: g.wy + g.h }]));
+          d.before = beforeEdit(this.board, [...d.starts.keys()]);
+          for (const it of d.starts.keys()) freeze(it.group);
+          const lifted = [...d.starts.keys()].sort((a, b) => a.order - b.order);
+          let z = this.board.maxZ;
+          for (const it of lifted) it.z = ++z;
           layoutBoard(this.board);
         }
         d.moved = true;
         for (const [it, s] of d.starts) {
           it.x = s.x + dx;
           it.y = s.y + dy;
-          placeItemWorld(it);
+          touched.add(it.group);
         }
-        const target = groupAt(this.board, w.x, w.y);
-        const first = d.starts.keys().next().value as ItemNode;
-        this.dropTarget = target && target !== first.group ? target : null;
+        this.dropTarget = dropTargetAt(d.frames!, [...d.starts.keys()], w);
         break;
       }
       case "group": {
-        const g = d.g;
         if (!d.moved && Math.hypot(w.x - d.sx, w.y - d.sy) * this.cam.zoom < 4) return;
-        if (!d.moved && g.parent) this.freezeFor(g.parent);
         d.moved = true;
-        g.x = d.ox + (w.x - d.sx);
-        g.y = d.oy + (w.y - d.sy);
-        layoutBoard(this.board);
-        break;
-      }
-      case "group-resize": {
-        const g = d.g;
-        g.w = Math.max(240, w.x - g.wx);
-        g.h = Math.max(HEADER + 60, w.y - g.wy);
-        g.hasRec = true;
-        layoutBoard(this.board);
+        d.g.x = d.ox + (w.x - d.sx);
+        d.g.y = d.oy + (w.y - d.sy);
+        touched.add(d.g);
         break;
       }
       case "scale": {
-        const it = d.it;
-        const cx = it.wx + it.ww / 2;
-        const cy = it.wy + it.wh / 2;
-        const lx = it.x + it.w / 2;
-        const ly = it.y + it.w / it.aspect / 2;
-        it.w = Math.max(16, d.w0 * (Math.hypot(w.x - cx, w.y - cy) / Math.max(1, d.d0)));
-        it.x = lx - it.w / 2;
-        it.y = ly - it.w / it.aspect / 2;
-        placeItemWorld(it);
+        const s = Math.max(0.02, Math.hypot(w.x - d.ax, w.y - d.ay) / d.d0);
+        for (const [it, st] of d.starts) {
+          it.w = Math.max(12, st.w * s);
+          const cx = d.ax + (st.cx - d.ax) * (it.w / st.w);
+          const cy = d.ay + (st.cy - d.ay) * (it.w / st.w);
+          it.x = cx - it.group.x - it.w / 2;
+          it.y = cy - it.group.y - it.w / it.aspect / 2;
+          touched.add(it.group);
+        }
         break;
       }
       case "rotate": {
@@ -654,16 +529,18 @@ export class Scene {
         let rot = d.r0 + ((Math.atan2(w.y - cy, w.x - cx) - d.a0) * 180) / Math.PI;
         if (e.shiftKey) rot = Math.round(rot / 15) * 15;
         it.rot = ((rot % 360) + 540) % 360 - 180;
-        placeItemWorld(it);
+        touched.add(it.group);
         break;
       }
       case "marquee": {
+        const m = this.overlayLayer.marquee;
         const x = Math.min(d.sx, p.x), y = Math.min(d.sy, p.y);
-        Object.assign(this.marquee.style, { transform: `translate(${x}px, ${y}px)`, width: `${Math.abs(p.x - d.sx)}px`, height: `${Math.abs(p.y - d.sy)}px` });
-        this.marquee.hidden = Math.hypot(p.x - d.sx, p.y - d.sy) < 4;
+        Object.assign(m.style, { transform: `translate(${x}px, ${y}px)`, width: `${Math.abs(p.x - d.sx)}px`, height: `${Math.abs(p.y - d.sy)}px` });
+        m.hidden = Math.hypot(p.x - d.sx, p.y - d.sy) < 4;
         return;
       }
     }
+    for (const g of touched) layoutGroup(g);
     this.invalidate();
   }
 
@@ -675,12 +552,11 @@ export class Scene {
     const board = this.board;
     const emit = (before: Snapshot) => {
       layoutBoard(board);
-      const after = snapshot(before.items.keys(), before.groups.keys());
-      this.events.edit({ before, after });
+      this.events.edit({ before, after: snapshot(before.items.keys(), before.groups.keys()) });
     };
     switch (d.kind) {
       case "items": {
-        if (!d.moved) {
+        if (!d.moved || !d.before) {
           if (!(e.shiftKey || e.metaKey)) {
             const w = this.toWorld(p.x, p.y);
             const it = itemAt(board, w.x, w.y);
@@ -697,21 +573,19 @@ export class Scene {
           this.events.moveFiles(items, target, e.altKey, w);
           break;
         }
-        // Include every box whose size may have grown.
-        for (const it of items) for (let g: GroupNode | null = it.group; g; g = g.parent) if (!d.before.groups.has(g)) d.before.groups.set(g, { x: g.x, y: g.y, w: g.w, h: g.h, mode: g.mode });
         emit(d.before);
         break;
       }
       case "group":
         if (d.moved) emit(d.before);
+        else this.select(d.g.items, e.shiftKey || e.metaKey);
         break;
-      case "group-resize":
       case "scale":
       case "rotate":
         emit(d.before);
         break;
       case "marquee": {
-        this.marquee.hidden = true;
+        this.overlayLayer.marquee.hidden = true;
         const a = this.toWorld(Math.min(d.sx, p.x), Math.min(d.sy, p.y));
         const b = this.toWorld(Math.max(d.sx, p.x), Math.max(d.sy, p.y));
         if (Math.hypot(p.x - d.sx, p.y - d.sy) < 4) {
@@ -730,26 +604,25 @@ export class Scene {
     if (!this.board) return;
     const p = this.local(e);
     const w = this.toWorld(p.x, p.y);
+    const labelled = this.labelGroup(e.target);
+    if (labelled) return this.fitGroup(labelled);
     const it = itemAt(this.board, w.x, w.y);
-    if (it) return this.events.openViewer(it);
-    const g = groupAt(this.board, w.x, w.y);
-    if (g && w.y - g.wy < HEADER) this.fitGroup(g);
+    if (it) return it.kind === "file" ? this.events.openFile(it) : this.toggleZoom(it);
+    const g = headerAt(this.board, w.x, w.y);
+    if (g) this.fitGroup(g);
   }
 
-  /** Apply a transform to the selection (flip, reset, ...) as one undoable edit. */
-  transformSelection(fn: (it: ItemNode) => void) {
+  /** Change the selection's layout as one undoable edit (flip, arrange, ...). */
+  transformSelection(fn: (items: ItemNode[]) => void) {
     if (!this.board || !this.selection.size) return;
     const items = [...this.selection];
-    for (const it of items) this.freezeFor(it.group);
-    const before = snapshot(items, new Set(items.map((i) => i.group)));
-    for (const it of items) fn(it);
+    const before = beforeEdit(this.board, items);
+    for (const it of items) freeze(it.group);
+    layoutBoard(this.board);
+    fn(items);
     layoutBoard(this.board);
     this.events.edit({ before, after: snapshot(before.items.keys(), before.groups.keys()) });
     this.invalidate();
-  }
-
-  isInside(g: GroupNode, target: GroupNode) {
-    return isAncestor(g, target);
   }
 
   dispose() {
@@ -759,6 +632,6 @@ export class Scene {
     this.ro.disconnect();
     window.clearTimeout(this.resizeTimer);
     this.textures.dispose();
-    this.overlay.innerHTML = "";
+    this.overlayLayer.dispose();
   }
 }

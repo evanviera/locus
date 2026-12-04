@@ -1,0 +1,176 @@
+import { type Board, type GroupNode, type ItemNode, HEADER, PAD } from "../lib/board.js";
+import type { Camera } from "./renderer";
+import type { FolderStyle } from "../lib/prefs";
+
+// The DOM layer drawn over the canvas: folder names (also the handle for
+// dragging a group), tiles for files that aren't pictures (with a link that
+// opens them), and selection outlines with resize and rotate handles. Only
+// what is on screen gets an element.
+
+const MAX_OUTLINES = 400;
+
+export class Overlay {
+  private labels = new Map<GroupNode, HTMLDivElement>();
+  private tiles = new Map<ItemNode, HTMLDivElement>();
+  private outlines: HTMLDivElement[] = [];
+  readonly frame: HTMLDivElement;
+  readonly marquee: HTMLDivElement;
+
+  constructor(private root: HTMLElement) {
+    this.frame = this.el("sel-frame");
+    this.frame.innerHTML =
+      ["nw", "ne", "sw", "se"].map((c) => `<span class="sel-handle" data-handle="scale" data-corner="${c}"></span>`).join("") +
+      '<span class="sel-rotate" data-handle="rotate"></span>';
+    this.marquee = this.el("marquee");
+  }
+
+  private el(cls: string) {
+    const e = document.createElement("div");
+    e.className = cls;
+    e.hidden = true;
+    this.root.appendChild(e);
+    return e;
+  }
+
+  /** Forget elements for groups and files that left the board. */
+  prune(board: Board) {
+    for (const [g, label] of this.labels) {
+      if (board.groups.get(g.path) !== g) {
+        label.remove();
+        this.labels.delete(g);
+      }
+    }
+    for (const [it, tile] of this.tiles) {
+      if (board.items.get(it.path) !== it) {
+        tile.remove();
+        this.tiles.delete(it);
+      }
+    }
+  }
+
+  draw(board: Board, cam: Camera, view: { w: number; h: number }, selection: Set<ItemNode>, style: FolderStyle, dropTarget: GroupNode | null) {
+    const { zoom } = cam;
+    const vx0 = cam.x, vy0 = cam.y, vx1 = cam.x + view.w / zoom, vy1 = cam.y + view.h / zoom;
+    const sx = (x: number) => (x - cam.x) * zoom;
+    const sy = (y: number) => (y - cam.y) * zoom;
+
+    // Folder names. When the name strip is too small to hold them, names
+    // float as small tags; a tag that would cover one already placed is skipped.
+    const roomy = HEADER * zoom >= 18;
+    const placed: { x: number; y: number; w: number }[] = [];
+    const seen = new Set<GroupNode>();
+    for (const g of board.drawGroups) {
+      if (g.wx > vx1 || g.wy > vy1 || g.wx + g.w < vx0 || g.wy + g.h < vy0) continue;
+      const sw = g.w * zoom;
+      if (sw < (roomy ? 60 : 90) || g.h * zoom < 30) continue;
+      const x = Math.max(4, sx(g.wx + PAD * 0.75));
+      const y = Math.max(4, sy(g.wy) + (roomy ? (HEADER * zoom - 20) / 2 : 4));
+      const tagW = Math.min(sw - 8, 16 + (g.label.length + 5) * 7);
+      if (!roomy && placed.some((r) => Math.abs(r.y - y) < 24 && x < r.x + r.w && r.x < x + tagW)) continue;
+      placed.push({ x, y, w: tagW });
+      seen.add(g);
+      let label = this.labels.get(g);
+      if (!label) {
+        label = document.createElement("div");
+        label.className = "group-label";
+        label.dataset.group = g.path;
+        label.innerHTML = '<span class="name"></span><span class="count"></span>';
+        this.root.appendChild(label);
+        this.labels.set(g, label);
+      }
+      (label.firstChild as HTMLElement).textContent = g.label;
+      (label.lastChild as HTMLElement).textContent = g.total ? g.total.toLocaleString() : "Empty";
+      label.dataset.style = style;
+      label.style.transform = `translate(${x}px, ${y}px)`;
+      label.style.maxWidth = `${Math.max(0, roomy ? sw - PAD * 1.5 : sw - 8)}px`;
+      label.classList.toggle("tag", !roomy);
+      label.classList.toggle("drop", g === dropTarget);
+      label.hidden = false;
+    }
+    for (const [g, label] of this.labels) if (!seen.has(g)) label.hidden = true;
+
+    // File tiles: extension and a link that opens the file.
+    const shown = new Set<ItemNode>();
+    for (const it of board.drawItems) {
+      if (it.kind !== "file") continue;
+      if (it.minX > vx1 || it.minY > vy1 || it.maxX < vx0 || it.maxY < vy0) continue;
+      const w = it.ww * zoom;
+      if (w < 64) continue;
+      shown.add(it);
+      let tile = this.tiles.get(it);
+      if (!tile) {
+        tile = document.createElement("div");
+        tile.className = "file-tile";
+        tile.innerHTML = '<span class="file-ext"></span><button class="file-open" data-canvas-control></button>';
+        (tile.firstChild as HTMLElement).textContent = (it.img.ext || "file").toUpperCase().slice(0, 5);
+        const link = tile.lastChild as HTMLButtonElement;
+        link.textContent = it.img.name;
+        link.title = `Open ${it.img.name}`;
+        link.dataset.open = it.path;
+        this.root.appendChild(tile);
+        this.tiles.set(it, tile);
+      }
+      tile.style.width = `${w}px`;
+      tile.style.height = `${it.wh * zoom}px`;
+      tile.style.transform = `translate(${sx(it.wx)}px, ${sy(it.wy)}px) rotate(${it.rot}deg)`;
+      tile.style.order = String(it.order);
+      tile.classList.toggle("small", w < 120);
+      tile.hidden = false;
+    }
+    for (const [it, tile] of this.tiles) if (!shown.has(it)) tile.hidden = true;
+
+    // Selection: an outline per item (up to a limit) and one frame with
+    // handles around the whole selection (rotated with it for a single item).
+    const sel = [...selection];
+    let used = 0;
+    for (const it of sel) {
+      if (used >= MAX_OUTLINES || sel.length === 1) break;
+      if (it.minX > vx1 || it.minY > vy1 || it.maxX < vx0 || it.maxY < vy0) continue;
+      let box = this.outlines[used];
+      if (!box) {
+        box = document.createElement("div");
+        box.className = "sel";
+        this.root.appendChild(box);
+        this.outlines.push(box);
+      }
+      used += 1;
+      box.style.width = `${it.ww * zoom}px`;
+      box.style.height = `${it.wh * zoom}px`;
+      box.style.transform = `translate(${sx(it.wx)}px, ${sy(it.wy)}px) rotate(${it.rot}deg)`;
+      box.hidden = false;
+    }
+    for (let i = used; i < this.outlines.length; i += 1) this.outlines[i].hidden = true;
+
+    const f = this.frame;
+    f.hidden = sel.length === 0;
+    if (!sel.length) return;
+    let w: number, h: number, x: number, y: number, rot = 0;
+    if (sel.length === 1) {
+      const it = sel[0];
+      [x, y, w, h, rot] = [sx(it.wx), sy(it.wy), it.ww * zoom, it.wh * zoom, it.rot];
+    } else {
+      const b = selectionBounds(sel);
+      [x, y, w, h] = [sx(b.x0), sy(b.y0), (b.x1 - b.x0) * zoom, (b.y1 - b.y0) * zoom];
+    }
+    f.style.width = `${w}px`;
+    f.style.height = `${h}px`;
+    f.style.transform = `translate(${x}px, ${y}px) rotate(${rot}deg)`;
+    f.classList.toggle("handles", Math.min(w, h) > 24);
+    f.classList.toggle("multi", sel.length > 1);
+  }
+
+  dispose() {
+    this.root.innerHTML = "";
+  }
+}
+
+export function selectionBounds(items: ItemNode[]) {
+  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+  for (const it of items) {
+    x0 = Math.min(x0, it.minX);
+    y0 = Math.min(y0, it.minY);
+    x1 = Math.max(x1, it.maxX);
+    y1 = Math.max(y1, it.maxY);
+  }
+  return { x0, y0, x1, y1 };
+}

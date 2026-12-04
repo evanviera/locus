@@ -60,3 +60,41 @@ export function shelf(sizes: { w: number; h: number }[], width: number, gap: num
   }
   return { boxes, height: sizes.length ? y + rowH : 0 };
 }
+
+/** Skyline packing: each box goes where its top ends up highest (then
+ *  leftmost), so folder groups of very different heights fill the gaps a
+ *  plain shelf would leave. Order is kept as the tie-breaker. */
+export function skyline(sizes: { w: number; h: number }[], width: number, gap: number) {
+  // The skyline as segments [x0, x1) at height y, covering [0, ∞).
+  let segs: { x0: number; x1: number; y: number }[] = [{ x0: 0, x1: Infinity, y: 0 }];
+  const boxes: Box[] = [];
+  let height = 0;
+  for (const s of sizes) {
+    let best = { x: 0, y: Infinity };
+    for (const seg of segs) {
+      const x = seg.x0;
+      if (x > 0 && x + s.w > width) break;
+      let y = 0;
+      for (const o of segs) if (o.x1 > x && o.x0 < x + s.w) y = Math.max(y, o.y);
+      if (y < best.y) best = { x, y };
+    }
+    const box = { x: best.x, y: best.y, w: s.w, h: s.h };
+    boxes.push(box);
+    height = Math.max(height, box.y + box.h);
+    const top = box.y + box.h + gap;
+    const x0 = box.x;
+    const x1 = box.x + box.w + gap;
+    const next: typeof segs = [];
+    for (const o of segs) {
+      if (o.x1 <= x0 || o.x0 >= x1) next.push(o);
+      else {
+        if (o.x0 < x0) next.push({ x0: o.x0, x1: x0, y: o.y });
+        if (o.x1 > x1) next.push({ x0: x1, x1: o.x1, y: o.y });
+      }
+    }
+    next.push({ x0, x1, y: top });
+    next.sort((a, b) => a.x0 - b.x0);
+    segs = next;
+  }
+  return { boxes, height };
+}

@@ -66,6 +66,16 @@ function buildTree(n: number, seed: number) {
       });
     }
   });
+  // Files that aren't pictures (shown as tiles that open them) and a folder
+  // with nothing in it (skipped on the board).
+  const docs: [string, number][] = [["brief.docx", 48_000], ["Characters/Heroes/Boy/turnaround notes.pdf", 2_400_000], ["Props/props list.xlsx", 31_000], ["Storyboards/Seq 010/animatic_v3.mp4", 88_000_000]];
+  for (const [path, size] of docs) {
+    const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
+    const name = path.split("/").pop()!;
+    images.push({ path, folder, name, ext: name.split(".").pop()!, size, mtime: Date.now(), width: 0, height: 0, fileId: `mock-doc-${name}`, onlineOnly: false, kind: "file" });
+  }
+  folders.push({ path: "Exports", name: "Exports", parent: "" });
+  images.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: "base" }));
   return { folders, images };
 }
 
@@ -111,7 +121,7 @@ export function mockBackend(): Backend {
   const real = new Map(images.map((img) => [img.path, { ...img }]));
   if (cloudShare > 0) {
     const pick = rng(seed + 1);
-    images = images.map((img) => (pick() < cloudShare ? { ...img, width: 0, height: 0, onlineOnly: true } : img));
+    images = images.map((img) => (img.kind !== "file" && pick() < cloudShare ? { ...img, width: 0, height: 0, onlineOnly: true } : img));
   }
   let own: LayoutDoc = { version: 1, device: "browser", clock: 0, items: {}, groups: {} };
   const listeners = new Map<string, Set<(p: string) => void>>();
@@ -165,11 +175,14 @@ export function mockBackend(): Backend {
       return path;
     },
     reveal: async () => {},
-    openFile: async () => {},
+    async openFile(path) {
+      // Recorded so the browser tests can check what would have opened.
+      ((globalThis as unknown as { __opened?: string[] }).__opened ??= []).push(path);
+    },
     thumbUrl: (path, tier) => `mock://${tier}/${path}`,
     async loadThumb(path: string, tier: Tier) {
       const img = byPath(path);
-      if (!img) throw new Error("missing");
+      if (!img || img.kind === "file") throw new Error("missing");
       // Simulate decode cost so loading order is visible in the browser build,
       // and a download for online-only files.
       const full = real.get(img.path) ?? img;

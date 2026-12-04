@@ -43,6 +43,9 @@ pub struct ImageEntry {
     /// True when the file is a cloud placeholder (online-only) that must not
     /// be read in the background.
     pub online_only: bool,
+    /// "image" for pictures the board draws, "file" for anything else (shown
+    /// as a tile that opens the file).
+    pub kind: &'static str,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -103,6 +106,16 @@ pub fn is_image(path: &Path) -> Option<String> {
 
 fn hidden(name: &str) -> bool {
     name.starts_with('.') || name == "$RECYCLE.BIN" || name == "__MACOSX"
+}
+
+/// System and sync-app clutter that should never show up as a tile.
+fn junk(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "thumbs.db"
+        || lower == "desktop.ini"
+        || name.starts_with("Icon\r")
+        || name.starts_with("~$")
+        || [".tmp", ".part", ".crdownload", ".download", ".lnk"].iter().any(|e| lower.ends_with(e))
 }
 
 #[cfg(unix)]
@@ -172,7 +185,7 @@ pub fn scan(root: &Path, cache: &DimCache) -> ScanResult {
             .unwrap_or_else(|| root.to_string_lossy().into_owned()),
         parent: None,
     }];
-    let mut files: Vec<(PathBuf, String, std::fs::Metadata)> = Vec::new();
+    let mut files: Vec<(PathBuf, Option<String>, std::fs::Metadata)> = Vec::new();
 
     let walker = WalkDir::new(root)
         .follow_links(false)
@@ -190,9 +203,9 @@ pub fn scan(root: &Path, cache: &DimCache) -> ScanResult {
                 parent: Some(parent_of(&rel)),
                 path: rel,
             });
-        } else if let Some(ext) = is_image(path) {
+        } else if entry.file_type().is_file() && !junk(&entry.file_name().to_string_lossy()) {
             if let Ok(meta) = entry.metadata() {
-                files.push((path.to_path_buf(), ext, meta));
+                files.push((path.to_path_buf(), is_image(path), meta));
             }
         }
     }
@@ -203,6 +216,25 @@ pub fn scan(root: &Path, cache: &DimCache) -> ScanResult {
             let size = meta.len();
             let mtime = mtime_ms(meta);
             let cloud = online_only(meta);
+            let rel = rel_path(root, path);
+            let name = path.file_name()?.to_string_lossy().into_owned();
+            let Some(ext) = ext else {
+                // Not a picture: listed so the board can show a tile that opens it.
+                let other = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+                return Some(ImageEntry {
+                    folder: parent_of(&rel),
+                    name,
+                    ext: other,
+                    size,
+                    mtime,
+                    width: 0,
+                    height: 0,
+                    file_id: file_id(meta),
+                    online_only: cloud,
+                    kind: "file",
+                    path: rel,
+                });
+            };
             let key = (path.clone(), size, mtime);
             let cached = cache.map.lock().ok().and_then(|m| m.get(&key).copied());
             let dims = match cached {
@@ -218,10 +250,9 @@ pub fn scan(root: &Path, cache: &DimCache) -> ScanResult {
                     Some(d)
                 }
             }?;
-            let rel = rel_path(root, path);
             Some(ImageEntry {
                 folder: parent_of(&rel),
-                name: path.file_name()?.to_string_lossy().into_owned(),
+                name,
                 ext: ext.clone(),
                 size,
                 mtime,
@@ -229,6 +260,7 @@ pub fn scan(root: &Path, cache: &DimCache) -> ScanResult {
                 height: dims.1,
                 file_id: file_id(meta),
                 online_only: cloud,
+                kind: "image",
                 path: rel,
             })
         })

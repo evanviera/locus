@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Backend } from "../ipc";
 import type { GroupNode, ItemNode } from "../lib/board";
-import { tidy } from "../lib/board.js";
+import { isFile, layoutBoard, tidy } from "../lib/board.js";
+import { arrangeInRows, matchSizes } from "../lib/arrange.js";
 import type { Session } from "../lib/session";
 import { Scene, snapshot } from "../canvas/scene.js";
 import { FOLDER_STYLES, type FolderStyle, type Theme, prefs } from "../lib/prefs.js";
@@ -49,6 +50,8 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
   const showStats = new URLSearchParams(location.search).has("stats");
 
   const board = session.board;
+  let imageCount = 0;
+  for (const it of board.items.values()) if (!isFile(it)) imageCount += 1;
 
   // Create the scene once per session.
   useEffect(() => {
@@ -56,6 +59,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       edit: (change) => session.edit(change),
       moveFiles: (items, to, copy, at) => void session.moveFiles(items, to, copy, at),
       openViewer: (it) => setViewer(it),
+      openFile: (it) => void backend.openFile(it.path),
       contextMenu: (target, at) => openMenu(target, at),
       selectionChanged: (n) => setSelected(n),
       stats: (s) => showStats && setStats(s),
@@ -116,7 +120,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
   const step = useCallback((dir: number) => {
     setViewer((cur) => {
       if (!cur) return cur;
-      const list = cur.group.items;
+      const list = cur.group.items.filter((it) => !isFile(it));
       const i = list.indexOf(cur);
       return list[(i + dir + list.length) % list.length] ?? cur;
     });
@@ -128,39 +132,57 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
     [backend]
   );
 
-  const flip = (axis: "x" | "y") => sceneRef.current?.transformSelection((it) => (axis === "x" ? (it.fx = !it.fx) : (it.fy = !it.fy)));
-  const resetTransform = () => sceneRef.current?.transformSelection((it) => { it.rot = 0; it.fx = false; it.fy = false; });
+  const flip = (axis: "x" | "y") =>
+    sceneRef.current?.transformSelection((items) => items.forEach((it) => (axis === "x" ? (it.fx = !it.fx) : (it.fy = !it.fy))));
+  const resetTransform = () => sceneRef.current?.transformSelection((items) => items.forEach((it) => { it.rot = 0; it.fx = false; it.fy = false; }));
+  const arrange = () => sceneRef.current?.transformSelection(arrangeInRows);
+  const sameSize = () => sceneRef.current?.transformSelection(matchSizes);
 
   const tidyGroup = (g: GroupNode) => {
     const before = snapshot(g.items, [g]);
     tidy(g);
+    layoutBoard(session.board);
     session.edit({ before, after: snapshot(g.items, [g]) }, "Tidy");
     session.onBoard(session.board, true);
   };
 
-  const newFolder = async (parent: GroupNode) => {
+  const newFolder = async (parent: { path: string; name: string }) => {
     const name = await session.ask({ title: `New folder in “${parent.name || "the board folder"}”`, input: "New folder", confirm: "Create" });
     if (name) void session.createFolder(parent, name.trim());
   };
 
   function openMenu(target: ItemNode | GroupNode | null, at: { x: number; y: number }) {
     if (!target) return;
+    const reveal = { label: isMac ? "Show in Finder" : "Show in Explorer", run: () => void backend.reveal(target.path) };
     if ("img" in target) {
       const items = sel();
       const one = items.length === 1;
+      const head: (MenuItem | "-")[] = isFile(target)
+        ? [
+            { label: "Open", hint: "↩", run: () => void backend.openFile(target.path) },
+            reveal,
+            { label: "Copy path", run: () => void navigator.clipboard?.writeText(target.path) }
+          ]
+        : [
+            { label: "Zoom to image", hint: "Double-click", run: () => sceneRef.current?.toggleZoom(target) },
+            { label: "View full size", hint: "↩", run: () => setViewer(target) },
+            reveal,
+            { label: "Open in default app", run: () => void backend.openFile(target.path) },
+            { label: "Copy path", run: () => void navigator.clipboard?.writeText(target.path) }
+          ];
       setMenu({
         ...at,
         items: [
-          { label: "Open", hint: "↩", run: () => setViewer(target) },
-          { label: isMac ? "Show in Finder" : "Show in Explorer", run: () => void backend.reveal(target.path) },
-          { label: "Open in default app", run: () => void backend.openFile(target.path) },
-          { label: "Copy path", run: () => void navigator.clipboard?.writeText(target.path) },
+          ...head,
           "-",
           { label: "Flip horizontal", hint: "H", run: () => flip("x") },
           { label: "Flip vertical", hint: "V", run: () => flip("y") },
           { label: "Reset rotation and flip", hint: "R", run: resetTransform },
           "-",
-          { label: one ? "Fit to screen" : `Fit ${items.length} images`, hint: "F", run: () => sceneRef.current?.fitItems(items) },
+          { label: "Arrange in rows", hint: "A", run: arrange, disabled: one },
+          { label: "Make the same size", run: sameSize, disabled: one },
+          { label: one ? "Fit to screen" : `Fit ${items.length} selected`, hint: "F", run: () => sceneRef.current?.fitItems(items) },
+          "-",
           { label: `Tidy “${target.group.name}”`, run: () => tidyGroup(target.group), disabled: target.group.mode === "auto" }
         ]
       });
@@ -169,10 +191,11 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         ...at,
         items: [
           { label: "Fit folder", run: () => sceneRef.current?.fitGroup(target) },
-          { label: isMac ? "Show in Finder" : "Show in Explorer", run: () => void backend.reveal(target.path) },
+          { label: "Select everything in it", run: () => sceneRef.current?.select(target.items) },
+          reveal,
           { label: "New folder inside…", run: () => newFolder(target) },
           "-",
-          { label: "Tidy (back to a grid)", run: () => tidyGroup(target), disabled: target.mode === "auto" }
+          { label: "Tidy (back to rows)", run: () => tidyGroup(target), disabled: target.mode === "auto" }
         ]
       });
     }
@@ -191,7 +214,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         case "reload": return void session.reload(true);
         case "reveal-root": return void backend.reveal("");
         case "new-folder": {
-          const target = sel()[0]?.group ?? session.board.root;
+          const target = sel()[0]?.group ?? { path: "", name: session.board.rootName };
           return newFolder(target);
         }
       }
@@ -218,8 +241,9 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       if (e.key === " ") { e.preventDefault(); scene.setSpace(true); return; }
       const items = sel();
       switch (e.key) {
-        case "Escape": scene.select([]); break;
-        case "Enter": if (items[0]) setViewer(items[0]); break;
+        case "Escape": if (!scene.zoomOut()) scene.select([]); break;
+        case "Enter": if (items[0]) { if (isFile(items[0])) void backend.openFile(items[0].path); else setViewer(items[0]); } break;
+        case "a": case "A": if (items.length > 1) arrange(); break;
         case "f": case "F": items.length ? scene.fitItems(items) : scene.fit(); break;
         case "h": case "H": flip("x"); break;
         case "v": case "V": flip("y"); break;
@@ -261,8 +285,9 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
   return (
     <div className="app-shell">
       <Toolbar
-        name={board.root.name}
-        images={board.items.size}
+        name={board.rootName}
+        images={imageCount}
+        files={board.items.size - imageCount}
         folders={board.groups.size}
         people={session.people}
         missing={session.missing}

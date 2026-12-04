@@ -34,10 +34,15 @@ fn scan_lists_folders_and_reads_sizes_from_headers() {
     write_jpg(&dir.path().join("chars/hero 2.jpg"), 10, 30);
     write_jpg(&dir.path().join(".locus/thumbs/ab/x.jpg"), 4, 4);
     fs::write(dir.path().join("chars/notes.txt"), "hi").unwrap();
+    fs::write(dir.path().join("chars/Thumbs.db"), "x").unwrap();
+    fs::write(dir.path().join("chars/~$draft.docx"), "x").unwrap();
 
     let result = scan::scan(dir.path(), &scan::DimCache::default());
     let paths: Vec<_> = result.images.iter().map(|i| i.path.as_str()).collect();
-    assert_eq!(paths, vec!["a.jpg", "chars/hero 2.jpg", "chars/hero 10.jpg"]);
+    assert_eq!(paths, vec!["a.jpg", "chars/hero 2.jpg", "chars/hero 10.jpg", "chars/notes.txt"]);
+    // Other files come along as tiles that open the file; clutter does not.
+    assert_eq!(result.images[3].kind, "file");
+    assert_eq!(result.images[3].width, 0);
     assert_eq!((result.images[0].width, result.images[0].height), (40, 20));
     assert_eq!(result.images[1].folder, "chars");
     let folders: Vec<_> = result.folders.iter().map(|f| f.path.as_str()).collect();

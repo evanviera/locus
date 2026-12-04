@@ -63,13 +63,23 @@
   font-size: var(--ui-text-xs);
 }
 
-.sel {
+.sel,
+.sel-frame {
   position: absolute;
   top: 0;
   left: 0;
   border: 1px solid var(--ui-accent);
   border-radius: 2px;
   transform-origin: 0 0;
+}
+
+/* Several selected: each keeps a faint outline, the frame shows the handles. */
+.sel {
+  border-color: var(--ui-accent-border);
+}
+
+.sel-frame.multi {
+  border-style: dashed;
 }
 
 .sel-handle,
@@ -84,21 +94,74 @@
   pointer-events: auto;
 }
 
-.sel.single .sel-handle,
-.sel.single .sel-rotate {
+.sel-frame.handles .sel-handle,
+.sel-frame.handles:not(.multi) .sel-rotate {
   display: block;
 }
 
-.sel-handle {
-  right: -6px;
-  bottom: -6px;
-  cursor: nwse-resize;
-}
+.sel-handle[data-corner="nw"] { top: -6px; left: -6px; cursor: nwse-resize; }
+.sel-handle[data-corner="ne"] { top: -6px; right: -6px; cursor: nesw-resize; }
+.sel-handle[data-corner="sw"] { bottom: -6px; left: -6px; cursor: nesw-resize; }
+.sel-handle[data-corner="se"] { right: -6px; bottom: -6px; cursor: nwse-resize; }
 
 .sel-rotate {
-  top: -22px;
+  top: -24px;
   left: calc(50% - 5px);
   cursor: grab;
+}
+
+/* Files that aren't pictures: the extension, and the name as a link that opens it. */
+.file-tile {
+  position: absolute;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  padding: var(--ui-space-4);
+  overflow: hidden;
+  transform-origin: 0 0;
+}
+
+.file-ext {
+  color: var(--ui-text-faint);
+  font-size: var(--ui-text-xs);
+  font-weight: var(--ui-weight-semibold);
+  letter-spacing: 0.06em;
+}
+
+.file-open {
+  display: -webkit-box;
+  padding: 0;
+  overflow: hidden;
+  color: var(--ui-text);
+  font: inherit;
+  font-size: var(--ui-text-sm);
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--ui-border);
+  text-underline-offset: 3px;
+  word-break: break-word;
+  background: none;
+  border: 0;
+  cursor: pointer;
+  pointer-events: auto;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+}
+
+.file-open:hover {
+  color: var(--ui-accent-text);
+  text-decoration-color: currentColor;
+}
+
+.file-tile.small {
+  padding: var(--ui-space-2);
+}
+
+.file-tile.small .file-open {
+  font-size: var(--ui-text-xs);
+  -webkit-line-clamp: 3;
 }
 
 .marquee {
@@ -148,15 +211,17 @@
   border-radius: var(--ui-radius-sm);
 }
 
-/* Hierarchy styles: top-level folder names read as section titles. */
-.group-label[data-depth="1"] {
+/* Folder names are also the handle for moving a whole group. */
+.group-label {
   color: var(--ui-text);
-  font-size: var(--ui-text-base);
-  font-weight: var(--ui-weight-semibold);
+  pointer-events: auto;
+  cursor: grab;
 }
 
-.group-label[data-style="bars"][data-depth="1"],
-.group-label[data-style="bars"][data-depth="2"],
-.group-label[data-style="bars"][data-depth="3"] {
+.group-label.drop {
+  color: var(--ui-accent-text);
+}
+
+.group-label[data-style="bars"] {
   color: var(--ui-text);
 }

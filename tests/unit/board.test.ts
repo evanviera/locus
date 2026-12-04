@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { justify, shelf } from "../../src/lib/pack";
-import { buildBoard, freeze, layoutBoard, itemRec, type Board } from "../../src/lib/board";
+import { justify, shelf, skyline } from "../../src/lib/pack";
+import { buildBoard, freeze, groupRec, layoutBoard, itemRec, pinAll, type Board } from "../../src/lib/board";
 import type { MergedLayout, ScanResult } from "../../src/types";
 
 const emptyLayout: MergedLayout = { clock: 0, items: {}, groups: {}, missing: {}, moved: [], people: 1 };
@@ -31,12 +31,11 @@ function scan(): ScanResult {
 }
 
 function overlaps(board: Board) {
-  for (const g of board.groups.values()) {
-    for (let i = 0; i < g.children.length; i += 1) {
-      for (let j = i + 1; j < g.children.length; j += 1) {
-        const a = g.children[i], b = g.children[j];
-        if (a.wx < b.wx + b.w && b.wx < a.wx + a.w && a.wy < b.wy + b.h && b.wy < a.wy + a.h) return true;
-      }
+  const gs = board.drawGroups;
+  for (let i = 0; i < gs.length; i += 1) {
+    for (let j = i + 1; j < gs.length; j += 1) {
+      const a = gs[i], b = gs[j];
+      if (a.wx < b.wx + b.w && b.wx < a.wx + a.w && a.wy < b.wy + b.h && b.wy < a.wy + a.h) return true;
     }
   }
   return false;
@@ -63,12 +62,21 @@ describe("shelf", () => {
   });
 });
 
+describe("skyline", () => {
+  it("fills the gap next to a tall box instead of starting a new row", () => {
+    const r = skyline([{ w: 300, h: 400 }, { w: 300, h: 100 }, { w: 300, h: 100 }], 620, 10);
+    expect(r.boxes[1]).toMatchObject({ x: 310, y: 0 });
+    expect(r.boxes[2]).toMatchObject({ x: 310, y: 110 });
+    expect(r.height).toBe(400);
+  });
+});
+
 describe("board", () => {
-  it("nests folders as boxes and contains every image in its box", () => {
+  it("gives every folder with files its own group, side by side, around its images", () => {
     const board = buildBoard(scan(), emptyLayout, null);
     expect(board.items.size).toBe(42);
-    expect(board.groups.get("a/b")!.parent!.path).toBe("a");
-    expect(board.root.total).toBe(42);
+    expect([...board.groups.keys()]).toEqual(["", "a", "a/b", "c"]);
+    expect(board.groups.get("a/b")!.label).toBe("a  /  b");
     for (const it of board.items.values()) {
       const g = it.group;
       expect(it.wx).toBeGreaterThanOrEqual(g.wx - 0.01);
@@ -78,7 +86,55 @@ describe("board", () => {
     expect(overlaps(board)).toBe(false);
   });
 
-  it("restores stored Free placements and places newcomers below them", () => {
+  it("skips folders without files of their own and shows other files as tiles", () => {
+    const s = scan();
+    s.folders.push({ path: "empty", name: "empty", parent: "" }, { path: "only/sub", name: "sub", parent: "only" }, { path: "only", name: "only", parent: "" });
+    s.images.push({ path: "only/sub/notes.pdf", folder: "only/sub", name: "notes.pdf", ext: "pdf", size: 10, mtime: 0, width: 0, height: 0, fileId: null, onlineOnly: false, kind: "file" });
+    const board = buildBoard(s, emptyLayout, null);
+    expect(board.groups.has("empty")).toBe(false);
+    expect(board.groups.has("only")).toBe(false);
+    const tile = board.items.get("only/sub/notes.pdf")!;
+    expect(tile.kind).toBe("file");
+    expect(tile.ww / tile.wh).toBeCloseTo(0.8);
+    // A folder made this session stays visible while empty, as a drop zone.
+    expect(buildBoard(s, emptyLayout, null, undefined, new Set(["empty"])).groups.has("empty")).toBe(true);
+  });
+
+  it("lets images sit anywhere: the frame follows them", () => {
+    const board = buildBoard(scan(), emptyLayout, null);
+    const c = board.groups.get("c")!;
+    freeze(c);
+    const it = board.items.get("c/img 0.jpg")!;
+    it.x = -2000;
+    it.y = 3000;
+    layoutBoard(board);
+    expect(c.wx).toBeLessThan(it.wx);
+    expect(c.wy + c.h).toBeGreaterThan(it.wy + it.wh);
+  });
+
+  it("keeps groups still once pinned, and puts new folders below", () => {
+    const first = buildBoard(scan(), emptyLayout, null);
+    pinAll(first);
+    const groups = Object.fromEntries([...first.groups.values()].filter((g) => g.path !== "c").map((g) => [g.path, { ...groupRec(g), t: 1, by: "x" }]));
+    const second = buildBoard(scan(), { ...emptyLayout, groups }, null);
+    for (const g of second.groups.values()) {
+      if (g.path === "c") continue;
+      expect(second.groups.get(g.path)!.wx).toBeCloseTo(first.groups.get(g.path)!.wx);
+    }
+    const c = second.groups.get("c")!;
+    const bottom = Math.max(...[...second.groups.values()].filter((g) => g !== c).map((g) => g.wy + g.h));
+    expect(c.wy).toBeGreaterThan(bottom);
+  });
+
+  it("ignores box positions from the nested 0.1 layout but keeps their mode", () => {
+    const board = buildBoard(scan(), { ...emptyLayout, groups: { c: { x: 5, y: 5, w: 100, h: 100, mode: "free", t: 1, by: "x" } } }, null);
+    const c = board.groups.get("c")!;
+    expect(c.mode).toBe("free");
+    expect(c.hasRec).toBe(false);
+    expect(overlaps(board)).toBe(false);
+  });
+
+  it("restores stored free placements and places newcomers below them", () => {
     const first = buildBoard(scan(), emptyLayout, null);
     const g = first.groups.get("c")!;
     freeze(g);
@@ -89,7 +145,7 @@ describe("board", () => {
     layoutBoard(first);
     const layout: MergedLayout = {
       ...emptyLayout,
-      groups: { c: { x: g.x, y: g.y, w: g.w, h: g.h, mode: "free", t: 1, by: "x" } },
+      groups: { c: { ...groupRec(g), t: 1, by: "x" } },
       items: Object.fromEntries([...g.items].filter((it) => it.path !== "c/img 11.jpg").map((it) => [it.path, { ...itemRec(it), t: 1, by: "x" }]))
     };
     const second = buildBoard(scan(), layout, new Set(first.items.keys()));
@@ -118,7 +174,7 @@ describe("rescans while images download", () => {
     const first = buildBoard(s, emptyLayout, null);
     const c = first.items.get("c/img 0.jpg")!;
     expect(c.aspect).toBe(1);
-    // A download teaches the board the real shape; boxes keep their width.
+    // A download teaches the board the real shape; groups keep their width.
     for (const it of first.groups.get("c")!.items) it.aspect = 16 / 9;
     for (const g of first.groups.values()) if (!g.hasRec) g.keepW = g.w;
     layoutBoard(first);
@@ -128,9 +184,9 @@ describe("rescans while images download", () => {
     // The sync app touches files, a rescan runs, the files are still online-only.
     const again = buildBoard(scan_withCloud(), emptyLayout, null, first);
     expect(again.items.get("c/img 0.jpg")!.aspect).toBeCloseTo(16 / 9);
-    for (const g of again.groups.values()) expect(g.w).toBe(widths.get(g.path));
-    expect(again.items.get("a/img 3.jpg")!.wx).toBe(pos.x);
-    expect(again.items.get("a/img 3.jpg")!.wy).toBe(pos.y);
+    for (const g of again.groups.values()) expect(g.w).toBeCloseTo(widths.get(g.path)!, 6);
+    expect(again.items.get("a/img 3.jpg")!.wx).toBeCloseTo(pos.x, 6);
+    expect(again.items.get("a/img 3.jpg")!.wy).toBeCloseTo(pos.y, 6);
   });
 });
 
