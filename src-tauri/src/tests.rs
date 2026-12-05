@@ -232,3 +232,31 @@ fn rename_keeps_files_in_place_and_refuses_clashes() {
     assert_eq!(fsops::rename(dir.path(), "chars", "Characters").unwrap(), "Characters");
     assert!(dir.path().join("Characters/hero.jpg").is_file());
 }
+
+#[test]
+fn paths_from_the_ui_stay_inside_the_board() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(fsops::inside(root, "a/b.jpg").is_ok());
+    assert_eq!(fsops::inside(root, "").unwrap(), root.to_path_buf());
+    assert!(fsops::inside(root, "../x").is_err());
+    assert!(fsops::inside(root, "a/../../x").is_err());
+    assert!(fsops::inside(root, "/etc/passwd").is_err());
+}
+
+#[test]
+fn dropped_files_of_any_kind_are_copied_but_folders_and_hidden_files_are_not() {
+    let src = tempfile::tempdir().unwrap();
+    let board = tempfile::tempdir().unwrap();
+    std::fs::write(src.path().join("brief.pdf"), b"pdf").unwrap();
+    std::fs::write(src.path().join("ref.png"), b"png").unwrap();
+    std::fs::write(src.path().join(".DS_Store"), b"x").unwrap();
+    std::fs::create_dir(src.path().join("folder")).unwrap();
+    let list: Vec<String> = ["brief.pdf", "ref.png", ".DS_Store", "folder"]
+        .iter()
+        .map(|n| src.path().join(n).to_string_lossy().into_owned())
+        .collect();
+    let mut added = fsops::import(board.path(), &list, "").unwrap();
+    added.sort();
+    assert_eq!(added, vec!["brief.pdf".to_string(), "ref.png".to_string()]);
+}

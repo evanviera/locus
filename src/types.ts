@@ -67,6 +67,11 @@ export interface GroupRec {
   h: number;
   mode: GroupMode;
   canvas?: number;
+  /** Padding inside the frame and gap between images, when not the default. */
+  pad?: number;
+  gap?: number;
+  /** Image order in tidy rows: name (default), date, size, type or shape. */
+  sort?: string;
 }
 
 export type Stamped<T> = T & { t: number; by: string };

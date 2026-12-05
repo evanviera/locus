@@ -5,6 +5,7 @@ import {
 import type { Loader } from "./textures";
 import { TextureStore } from "./textures.js";
 import { drawBoard } from "./draw.js";
+import { SizeLearner } from "./sizes.js";
 import { type Change, type Snapshot, applySnapshot, beforeEdit, snapshot } from "./edits.js";
 
 export { type Change, type Snapshot, applySnapshot, snapshot };
@@ -41,8 +42,8 @@ type Drag =
   | { kind: "pan"; sx: number; sy: number; cx: number; cy: number }
   | { kind: "items"; sx: number; sy: number; moved: boolean; before: Snapshot | null; starts: Map<ItemNode, { x: number; y: number }>; frames: Map<GroupNode, Rect> | null }
   | { kind: "group"; g: GroupNode; sx: number; sy: number; ox: number; oy: number; before: Snapshot; moved: boolean }
-  | { kind: "scale"; items: ItemNode[]; before: Snapshot; ax: number; ay: number; d0: number; starts: Map<ItemNode, { cx: number; cy: number; w: number }> }
-  | { kind: "rotate"; it: ItemNode; before: Snapshot; a0: number; r0: number }
+  | { kind: "scale"; items: ItemNode[]; before: Snapshot; ax: number; ay: number; d0: number; starts: Map<ItemNode, { cx: number; cy: number; w: number }>; moved?: boolean }
+  | { kind: "rotate"; it: ItemNode; before: Snapshot; a0: number; r0: number; moved?: boolean }
   | { kind: "marquee"; sx: number; sy: number; additive: boolean };
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name);
@@ -82,8 +83,7 @@ export class Scene {
   private ro: ResizeObserver;
   private disposed = false;
   private listeners = new AbortController();
-  private resized = new Set<ItemNode>();
-  private resizeTimer = 0;
+  private sizes: SizeLearner;
   private lastCloudLeft = -1;
   private lastInput = 0;
 
@@ -98,52 +98,21 @@ export class Scene {
     this.textures = new TextureStore(this.renderer.gl, load);
     this.textures.onChange = () => this.invalidate();
     this.textures.isCloud = (p) => this.board?.items.get(p)?.img.onlineOnly ?? false;
-    this.textures.onSize = (p, w, h, exact) => this.learnSize(p, w, h, exact);
+    this.sizes = new SizeLearner(
+      () => this.board,
+      () => !!this.drag || !!this.anim || performance.now() - this.lastInput < 1500,
+      (stored) => {
+        this.invalidate();
+        if (stored.length) this.events.sizesLearned(stored);
+      }
+    );
+    this.textures.onSize = (p, w, h, exact) => this.sizes.learn(p, w, h, exact);
     this.overlayLayer = new Overlay(overlay);
     this.readColors();
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(host);
     this.resize();
     this.bindInput();
-  }
-
-  /** A file that was online-only at scan time has arrived: give it its real
-   *  shape. Layout is redone at most a few times a second while downloads run,
-   *  and never in the middle of a drag. */
-  private learnSize(path: string, w: number, h: number, exact: boolean) {
-    const it = this.board?.items.get(path);
-    if (!it || it.kind === "file" || w <= 0 || h <= 0) return;
-    if (exact) {
-      it.img.width = w;
-      it.img.height = h;
-      it.img.onlineOnly = false;
-    } else if (it.img.width > 0) {
-      return; // the scan already knew; a thumbnail's rounding is no better
-    }
-    const aspect = w / h;
-    if (Math.abs(aspect - it.aspect) / it.aspect < 0.01) return;
-    it.aspect = aspect;
-    this.resized.add(it);
-    if (!this.resizeTimer) this.resizeTimer = window.setTimeout(() => this.applySizes(), 400);
-  }
-
-  private applySizes() {
-    this.resizeTimer = 0;
-    if (this.disposed || !this.board || !this.resized.size) return;
-    // Wait until the person stops dragging, zooming or panning: a group that
-    // reflows under the pointer reads as the board jumping around.
-    if (this.drag || this.anim || performance.now() - this.lastInput < 1500) {
-      this.resizeTimer = window.setTimeout(() => this.applySizes(), 500);
-      return;
-    }
-    const items = [...this.resized].filter((it) => this.board!.items.get(it.path) === it);
-    this.resized.clear();
-    // Groups keep their width; only the rows inside them reflow.
-    for (const g of this.board.groups.values()) if (!g.hasRec) g.keepW = g.w;
-    layoutBoard(this.board);
-    this.invalidate();
-    const stored = items.filter((it) => it.group.mode === "free");
-    if (stored.length) this.events.sizesLearned(stored);
   }
 
   /** Stop or resume background downloads of online-only files. */
@@ -167,12 +136,19 @@ export class Scene {
   }
 
   setBoard(board: Board, keepCamera: boolean) {
-    const paths = new Set([...board.items.values()].filter((it) => it.kind === "image").map((it) => it.path));
+    const paths = new Map<string, string>();
+    for (const it of board.items.values()) if (it.kind === "image") paths.set(it.path, `${it.img.size}:${it.img.mtime}`);
     this.textures.reserve(paths.size);
     this.textures.retain(paths);
     const old = new Set([...this.selection].map((it) => it.path));
     this.board = board;
     this.selection = new Set([...old].map((p) => board.items.get(p)).filter((x): x is ItemNode => !!x));
+    if (this.selection.size !== old.size) this.events.selectionChanged(this.selection.size);
+    // A drag that started on the old board would edit nodes that are gone.
+    if (this.drag && this.drag.kind !== "pan" && this.drag.kind !== "marquee") {
+      this.drag = null;
+      this.dropTarget = null;
+    }
     if (this.zoomedOn) this.zoomedOn = board.items.get(this.zoomedOn.path) ?? null;
     this.overlayLayer.prune(board);
     this.setQuery(this.query.join(" "));
@@ -361,7 +337,7 @@ export class Scene {
     host.addEventListener("pointerdown", (e) => !onControl(e) && this.onDown(e), { signal });
     host.addEventListener("pointermove", (e) => { if (this.drag) this.lastInput = performance.now(); this.onMove(e); }, { signal });
     host.addEventListener("pointerup", (e) => this.onUp(e), { signal });
-    host.addEventListener("pointercancel", () => { this.drag = null; this.overlayLayer.marquee.hidden = true; }, { signal });
+    host.addEventListener("pointercancel", () => this.cancelDrag(), { signal });
     host.addEventListener("dblclick", (e) => !onControl(e) && this.onDouble(e), { signal });
     host.addEventListener("click", (e) => {
       const open = (e.target as HTMLElement | null)?.closest?.("[data-open]") as HTMLElement | null;
@@ -516,6 +492,7 @@ export class Scene {
         break;
       }
       case "scale": {
+        d.moved = true;
         const s = Math.max(0.02, Math.hypot(w.x - d.ax, w.y - d.ay) / d.d0);
         for (const [it, st] of d.starts) {
           it.w = Math.max(12, st.w * s);
@@ -528,6 +505,7 @@ export class Scene {
         break;
       }
       case "rotate": {
+        d.moved = true;
         const it = d.it;
         const cx = it.wx + it.ww / 2;
         const cy = it.wy + it.wh / 2;
@@ -587,7 +565,10 @@ export class Scene {
         break;
       case "scale":
       case "rotate":
-        emit(d.before);
+        // A click on a handle that didn't drag changes nothing (and keeps a
+        // tidy folder tidy).
+        if (d.moved) emit(d.before);
+        else applySnapshot(board, d.before);
         break;
       case "marquee": {
         this.overlayLayer.marquee.hidden = true;
@@ -603,6 +584,20 @@ export class Scene {
       }
     }
     this.invalidate();
+  }
+
+  /** Drop a drag in progress and put everything back (Escape, or the
+   *  system took the pointer away). True if there was one. */
+  cancelDrag(): boolean {
+    const d = this.drag;
+    if (!d) return false;
+    this.drag = null;
+    this.dropTarget = null;
+    this.overlayLayer.marquee.hidden = true;
+    const before = "before" in d ? d.before : null;
+    if (before && this.board) applySnapshot(this.board, before);
+    this.invalidate();
+    return true;
   }
 
   private onDouble(e: MouseEvent) {
@@ -635,7 +630,7 @@ export class Scene {
     this.listeners.abort();
     cancelAnimationFrame(this.raf);
     this.ro.disconnect();
-    window.clearTimeout(this.resizeTimer);
+    this.sizes.dispose();
     this.textures.dispose();
     this.overlayLayer.dispose();
   }

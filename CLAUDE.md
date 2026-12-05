@@ -5,8 +5,8 @@ One free-form canvas: each folder with files is a group you can drag anywhere, a
 ## Where code lives
 
 - `src-tauri/src/` — `lib.rs` (setup, `thumb://` protocol, IPC commands), `scan.rs` (walk + header sizes), `thumbs.rs` (decode, tiers, cache, shared team previews), `layout_store.rs` (per-device layout files, merge, follow moved files), `fsops.rs` (move/copy/import), `watch.rs`, `menu.rs`, `tests.rs`.
-- `src/lib/` — `board.ts` (model + Auto/Free layout), `pack.ts`, `session.ts` (saving, undo, file moves), `mockBackend.ts` (browser build), `prefs.ts`.
-- `src/canvas/` — `renderer.ts` (WebGL2 instanced quads), `textures.ts` (atlas + tiers + load queue), `scene.ts` (input, dragging, camera), `draw.ts` (one frame), `overlay.ts` (DOM labels, file tiles, selection handles), `edits.ts`, `picking.ts`, `camera.ts`.
+- `src/lib/` — `board.ts` (model + Auto/Free layout, per-folder padding/gap/image order), `arrangeBoard.ts` (Arrange panel: folder order, layout, spacing), `pack.ts`, `session.ts` (saving, undo, file moves), `mockBackend.ts` (browser build), `prefs.ts`.
+- `src/canvas/` — `renderer.ts` (WebGL2 instanced quads), `textures.ts` (atlas + tiers + load queue), `scene.ts` (input, dragging, camera), `draw.ts` (one frame), `overlay.ts` (DOM labels, file tiles, selection handles), `edits.ts`, `picking.ts`, `camera.ts`, `sizes.ts` (learning image shapes as files arrive).
 - `src/components/` — React chrome, prop-driven.
 - `src/styles.css` — `@import` barrel; real CSS in `src/styles/*.css`.
 

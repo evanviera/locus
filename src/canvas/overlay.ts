@@ -1,4 +1,4 @@
-import { type Board, type GroupNode, type ItemNode, HEADER, PAD } from "../lib/board.js";
+import { type Board, type GroupNode, type ItemNode, LABEL } from "../lib/board.js";
 import type { Camera } from "./renderer";
 import type { FolderStyle } from "../lib/prefs";
 
@@ -54,18 +54,24 @@ export class Overlay {
     const sx = (x: number) => (x - cam.x) * zoom;
     const sy = (y: number) => (y - cam.y) * zoom;
 
-    // Folder names. When the name strip is too small to hold them, names
-    // float as small tags; a tag that would cover one already placed is skipped.
-    const roomy = HEADER * zoom >= 18;
+    // Folder names sit in the strip above each frame. When that strip is too
+    // small to hold them, names become small tags just above the frame's
+    // corner; a tag that would cover one already placed is skipped.
+    const roomy = LABEL * zoom >= 18;
     const placed: { x: number; y: number; w: number }[] = [];
     const seen = new Set<GroupNode>();
     for (const g of board.drawGroups) {
       if (g.wx > vx1 || g.wy > vy1 || g.wx + g.w < vx0 || g.wy + g.h < vy0) continue;
       const sw = g.w * zoom;
       if (sw < (roomy ? 60 : 90) || g.h * zoom < 30) continue;
-      const x = Math.max(4, sx(g.wx + PAD * 0.75));
-      const y = Math.max(4, sy(g.wy) + (roomy ? (HEADER * zoom - 20) / 2 : 4));
-      const tagW = Math.min(sw - 8, 16 + (g.label.length + 5) * 7);
+      const inset = style === "bars" ? 10 : 2;
+      const x = Math.max(4, sx(g.wx) + (roomy ? inset : 4));
+      const y = Math.max(4, roomy && style === "bars" ? sy(g.wy) + (LABEL * zoom - 20) / 2 : sy(g.wy + LABEL) - 24);
+      // Names stick to the edge of the view while their group is partly off
+      // screen, but never run past the group's right or bottom edge.
+      const room = sx(g.wx + g.w) - x;
+      if (room < 40 || y > sy(g.wy + g.h) - 24) continue;
+      const tagW = Math.min(room - 4, 16 + (g.label.length + 5) * 7);
       if (!roomy && placed.some((r) => Math.abs(r.y - y) < 24 && x < r.x + r.w && r.x < x + tagW)) continue;
       placed.push({ x, y, w: tagW });
       seen.add(g);
@@ -82,7 +88,7 @@ export class Overlay {
       (label.lastChild as HTMLElement).textContent = g.total ? g.total.toLocaleString() : "Empty";
       label.dataset.style = style;
       label.style.transform = `translate(${x}px, ${y}px)`;
-      label.style.maxWidth = `${Math.max(0, roomy ? sw - PAD * 1.5 : sw - 8)}px`;
+      label.style.maxWidth = `${Math.max(0, Math.min(sw - inset * 2, room - inset))}px`;
       label.classList.toggle("tag", !roomy);
       label.classList.toggle("drop", g === dropTarget);
       label.hidden = false;

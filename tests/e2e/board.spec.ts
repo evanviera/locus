@@ -257,12 +257,13 @@ test("Rename… renames the file and it stays where it was", async ({ page }) =>
   await item(page, "Rename…").click();
   const dialog = page.getByTestId("confirm");
   await expect(dialog.locator("input")).toHaveValue("mood_005.jpg");
-  // Only the name is selected, not the extension.
-  await page.keyboard.type("hero");
+  // Only the name is selected, not the extension. (A tidy folder is in name
+  // order, so this name keeps the same place in it.)
+  await page.keyboard.type("mood_005b");
   await page.keyboard.press("Enter");
   const has = (p: string) => page.evaluate((x) => (window as unknown as { __locus: Hook }).__locus.session.board.items.has(x), p);
-  await expect.poll(() => has("Mood/hero.jpg")).toBe(true);
-  const after = await centerOf(page, "Mood/hero.jpg");
+  await expect.poll(() => has("Mood/mood_005b.jpg")).toBe(true);
+  const after = await centerOf(page, "Mood/mood_005b.jpg");
   expect(after.x).toBeCloseTo(before.x, 0);
   expect(after.y).toBeCloseTo(before.y, 0);
   // Undo asks, then renames it back.
@@ -336,4 +337,121 @@ test("Bring to front and Send to back change the stacking order", async ({ page 
   await page.keyboard.press("[");
   o = await order();
   expect(o.order).toBe(0);
+});
+
+type G = { path: string; wx: number; wy: number; w: number; h: number; x: number; y: number; pad: number; gap: number; sort: string; mode: string };
+const groupsOf = (page: Page) =>
+  page.evaluate(() => {
+    const { session } = (window as unknown as { __locus: { session: { board: { drawGroups: G[] } } } }).__locus;
+    return session.board.drawGroups.map((g) => ({ path: g.path, wx: g.wx, wy: g.wy, w: g.w, h: g.h, x: g.x, y: g.y, pad: g.pad, gap: g.gap, sort: g.sort, mode: g.mode }));
+  });
+
+test("folder names sit above their frame", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: /^Mood/ }).click();
+  await page.waitForTimeout(500);
+  const label = (await page.locator(".group-label:not([hidden])", { hasText: /^Mood/ }).boundingBox())!;
+  const top = await page.evaluate(() => {
+    const { scene, session } = (window as unknown as { __locus: Hook }).__locus;
+    const g = session.board.groups.get("Mood")!;
+    // The frame starts below the name strip; its first image below the padding.
+    const host = document.querySelector("[data-testid=canvas]")!.getBoundingClientRect();
+    const first = Math.min(...[...session.board.items.values()].filter((it) => it.group.path === "Mood").map((it) => it.wy));
+    return { frame: host.top + (g.wy + 30 - scene.cam.y) * scene.cam.zoom, image: host.top + (first - scene.cam.y) * scene.cam.zoom };
+  });
+  expect(label.y + label.height).toBeLessThanOrEqual(top.frame + 1);
+  expect(label.y + label.height).toBeLessThan(top.image);
+});
+
+test("Arrange board previews live, applies as one undo step, and Cancel puts things back", async ({ page }) => {
+  await open(page);
+  const start = await groupsOf(page);
+  await page.getByRole("button", { name: "Arrange", exact: true }).click();
+  const panel = page.getByTestId("arrange");
+  await expect(panel).toBeVisible();
+  // One column, in order of most files first, with roomy padding.
+  await panel.getByRole("radio", { name: "One column" }).click();
+  await panel.getByRole("combobox").first().selectOption("count");
+  await panel.locator('input[aria-label="Padding inside folders"]').fill("40");
+  await panel.locator('input[aria-label="Space between folders"]').fill("100");
+  let now = await groupsOf(page);
+  const byTop = [...now].sort((a, b) => a.wy - b.wy);
+  const counts = await page.evaluate((paths) => {
+    const { session } = (window as unknown as { __locus: { session: { board: { groups: Map<string, { items: unknown[] }> } } } }).__locus;
+    return paths.map((p) => session.board.groups.get(p)!.items.length);
+  }, byTop.map((g) => g.path));
+  for (let i = 1; i < counts.length; i += 1) expect(counts[i]).toBeLessThanOrEqual(counts[i - 1]);
+  // Every frame starts at the same x, and each sits 100 below the one above.
+  for (const g of byTop) expect(g.wx).toBeCloseTo(byTop[0].wx, 3);
+  for (let i = 1; i < byTop.length; i += 1) expect(byTop[i].wy - (byTop[i - 1].wy + byTop[i - 1].h)).toBeCloseTo(100, 3);
+  expect(now.every((g) => g.pad === 40)).toBe(true);
+
+  // Cancel restores everything.
+  await panel.getByRole("button", { name: "Cancel" }).click();
+  await expect(panel).toBeHidden();
+  now = await groupsOf(page);
+  for (const g of start) {
+    const n = now.find((x) => x.path === g.path)!;
+    expect(n.wx).toBeCloseTo(g.wx, 3);
+    expect(n.wy).toBeCloseTo(g.wy, 3);
+    expect(n.pad).toBe(g.pad);
+  }
+
+  // Apply keeps it and saves it; one undo goes back.
+  await page.getByRole("button", { name: "Arrange", exact: true }).click();
+  await panel.getByRole("radio", { name: "One row" }).click();
+  await panel.locator('input[aria-label="Space between images"]').fill("30");
+  await panel.getByRole("button", { name: "Apply" }).click();
+  await expect(panel).toBeHidden();
+  now = await groupsOf(page);
+  const ys = new Set(now.map((g) => Math.round(g.wy)));
+  expect(ys.size).toBe(1);
+  expect(now.every((g) => g.gap === 30)).toBe(true);
+  const saved = await page.evaluate(() => (window as unknown as { __locus: { session: { own: { groups: Record<string, { gap?: number }> } } } }).__locus.session.own.groups["Mood"]?.gap);
+  expect(saved).toBe(30);
+  await page.keyboard.press("Control+z");
+  now = await groupsOf(page);
+  expect(now.find((g) => g.path === "Mood")!.gap).toBe(10);
+  expect(new Set(now.map((g) => Math.round(g.wy))).size).toBeGreaterThan(1);
+});
+
+test("Arrange folder changes one folder's padding and image order", async ({ page }) => {
+  await open(page);
+  const label = page.locator(".group-label:not([hidden])", { hasText: /^Mood/ });
+  const box = (await label.boundingBox())!;
+  await rightClick(page, { x: box.x + 10, y: box.y + 8 });
+  await item(page, "Arrange folder…").click();
+  const panel = page.getByTestId("arrange");
+  await expect(panel).toContainText("Arrange “Mood”");
+  await expect(panel.getByRole("radio", { name: "Rows" })).toHaveCount(0);
+  await panel.locator('input[aria-label="Padding inside folders"]').fill("60");
+  await panel.getByRole("combobox").selectOption("size");
+  await page.keyboard.press("Enter");
+  await expect(panel).toBeHidden();
+  const state = await page.evaluate(() => {
+    const { session } = (window as unknown as { __locus: { session: { board: { groups: Map<string, { pad: number; sort: string; items: { img: { size: number } }[] }> } } } }).__locus;
+    const m = session.board.groups.get("Mood")!;
+    const p = session.board.groups.get("Props")!;
+    return { pad: m.pad, sort: m.sort, sizes: m.items.map((it) => it.img.size), other: p.pad };
+  });
+  expect(state.pad).toBe(60);
+  expect(state.sort).toBe("size");
+  expect(state.other).toBe(16);
+  for (let i = 1; i < state.sizes.length; i += 1) expect(state.sizes[i]).toBeLessThanOrEqual(state.sizes[i - 1]);
+});
+
+test("Escape during a drag puts the image back", async ({ page }) => {
+  await open(page);
+  const path = "Mood/mood_003.jpg";
+  const from = await centerOf(page, path);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 60, from.y + 60, { steps: 5 });
+  await page.keyboard.press("Escape");
+  await page.mouse.up();
+  const after = await centerOf(page, path);
+  expect(after.x).toBeCloseTo(from.x, 0);
+  expect(after.y).toBeCloseTo(from.y, 0);
+  const mode = await page.evaluate(() => (window as unknown as { __locus: Hook }).__locus.session.board.groups.get("Mood") as unknown as { mode: string });
+  expect(mode.mode).toBe("auto");
 });

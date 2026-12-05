@@ -17,6 +17,8 @@ interface Props {
   onQuery(q: string): void;
   onSearchKey(e: React.KeyboardEvent<HTMLInputElement>): void;
   onFit(): void;
+  onArrange(): void;
+  arranging: boolean;
   onTheme(t: Theme): void;
   onFolderStyle(s: FolderStyle): void;
   onToggleSidebar(): void;
@@ -55,6 +57,9 @@ export function Toolbar(p: Props) {
       </div>
       <button className="btn" onClick={p.onFit} title="Fit board (⌘0)">
         Fit
+      </button>
+      <button className="btn" onClick={p.onArrange} aria-pressed={p.arranging} title="Order, lay out and space the folders">
+        Arrange
       </button>
       <select
         className="select"

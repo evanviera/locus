@@ -21,6 +21,9 @@ export interface Backend {
   loadThumb(path: string, tier: Tier): Promise<LoadedThumb>;
   thumbUrl(path: string, tier: Tier): string;
   on(event: "files-changed" | "layout-changed" | "menu", handler: (payload: string) => void): () => void;
+  /** Files dragged in from Finder/Explorer and dropped on the window, with
+   *  the drop point in CSS pixels of the window. */
+  onDrop(handler: (paths: string[], at: { x: number; y: number }) => void): () => void;
 }
 
 const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -48,6 +51,24 @@ async function tauriBackend(): Promise<Backend> {
       if (!res.ok) throw new Error(`thumb ${res.status}`);
       const m = /^(\d+)x(\d+)$/.exec(res.headers.get("X-Image-Size") ?? "");
       return { blob: await res.blob(), size: m ? [Number(m[1]), Number(m[2])] : undefined };
+    },
+    onDrop(handler) {
+      let stop: (() => void) | null = null;
+      let cancelled = false;
+      void import("@tauri-apps/api/webview").then(({ getCurrentWebview }) =>
+        getCurrentWebview().onDragDropEvent((e) => {
+          if (e.payload.type !== "drop" || !e.payload.paths.length) return;
+          const dpr = window.devicePixelRatio || 1;
+          handler(e.payload.paths, { x: e.payload.position.x / dpr, y: e.payload.position.y / dpr });
+        })
+      ).then((un) => {
+        if (cancelled) un();
+        else stop = un;
+      });
+      return () => {
+        cancelled = true;
+        stop?.();
+      };
     },
     on(event, handler) {
       const name = event === "menu" ? "menu" : `board:${event}`;

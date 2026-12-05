@@ -183,6 +183,7 @@ export function mockBackend(): Backend {
       return next;
     },
     importFiles: async () => [],
+    onDrop: () => () => {},
     async createFolder(parent, name) {
       const path = parent ? `${parent}/${name}` : name;
       folders = [...folders, { path, name, parent }];
