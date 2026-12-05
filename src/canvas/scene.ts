@@ -1,6 +1,6 @@
 import {
   type Board, type GroupNode, type ItemNode, boardBounds, freeze, groupAt, headerAt, itemAt, layoutBoard,
-  layoutGroup, matchesQuery, pinAll
+  matchesQuery
 } from "../lib/board.js";
 import type { Loader } from "./textures";
 import { TextureStore } from "./textures.js";
@@ -11,8 +11,9 @@ import { type Change, type Snapshot, applySnapshot, beforeEdit, snapshot } from 
 export { type Change, type Snapshot, applySnapshot, snapshot };
 import { Overlay, selectionBounds } from "./overlay.js";
 import { cameraFor, ease, glide } from "./camera.js";
-import { type Rect, anchorFor, dropTargetAt } from "./picking.js";
 import { type Camera, type RGBA, Renderer, parseColor } from "./renderer.js";
+import { CropTool } from "./cropTool.js";
+import { type Drag, onDown, onMove, onUp } from "./drag.js";
 
 // The interactive canvas: camera, culling, level of detail, picking and
 // dragging. Everything is free-form: images and folder groups go anywhere,
@@ -34,17 +35,25 @@ export interface SceneEvents {
   cloudLeft(n: number): void;
   /** Images whose shape was learned from a download and that have stored records. */
   sizesLearned(items: ItemNode[]): void;
+  /** Color picker: the color under the pointer (null off the canvas), and a click. */
+  colorAt(rgb: [number, number, number] | null, at: { x: number; y: number }): void;
+  colorPicked(rgb: [number, number, number]): void;
+  /** Cropping started or ended. */
+  cropping(on: boolean): void;
+  /** Images dragged out of the window: start a drag to other apps. True if it started. */
+  dragOut(items: ItemNode[]): boolean;
+  /** The collapse arrow on a folder's name. */
+  toggleCollapse(path: string): void;
+}
+
+/** A virtual group as drawn: a frame around its members. */
+export interface VGroupView {
+  id: string;
+  name: string;
+  members: ItemNode[];
 }
 
 export type HierarchyStyle = import("../lib/prefs").FolderStyle;
-
-type Drag =
-  | { kind: "pan"; sx: number; sy: number; cx: number; cy: number }
-  | { kind: "items"; sx: number; sy: number; moved: boolean; before: Snapshot | null; starts: Map<ItemNode, { x: number; y: number }>; frames: Map<GroupNode, Rect> | null }
-  | { kind: "group"; g: GroupNode; sx: number; sy: number; ox: number; oy: number; before: Snapshot; moved: boolean }
-  | { kind: "scale"; items: ItemNode[]; before: Snapshot; ax: number; ay: number; d0: number; starts: Map<ItemNode, { cx: number; cy: number; w: number }>; moved?: boolean }
-  | { kind: "rotate"; it: ItemNode; before: Snapshot; a0: number; r0: number; moved?: boolean }
-  | { kind: "marquee"; sx: number; sy: number; additive: boolean };
 
 const css = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name);
 
@@ -56,12 +65,12 @@ export class Scene {
   selection = new Set<ItemNode>();
   query: string[] = [];
   private matches: ItemNode[] = [];
-  private drag: Drag | null = null;
-  private dropTarget: GroupNode | null = null;
+  drag: Drag | null = null;
+  dropTarget: GroupNode | null = null;
   private dirty = true;
   private raf = 0;
-  private space = false;
-  private anim: { from: Camera; to: Camera; start: number; ms: number } | null = null;
+  space = false;
+  anim: { from: Camera; to: Camera; start: number; ms: number } | null = null;
   /** Double-click zoom: the image zoomed to and the view to return to. */
   private zoomedOn: ItemNode | null = null;
   private zoomBack: Camera | null = null;
@@ -77,7 +86,7 @@ export class Scene {
   };
   /** How folder groups are drawn (see `drawFolder`). */
   hierarchy: HierarchyStyle = "frames";
-  private overlayLayer: Overlay;
+  overlayLayer: Overlay;
   private frames: number[] = [];
   private lastBackground = 0;
   private ro: ResizeObserver;
@@ -85,14 +94,27 @@ export class Scene {
   private listeners = new AbortController();
   private sizes: SizeLearner;
   private lastCloudLeft = -1;
-  private lastInput = 0;
+  lastInput = 0;
+  cropTool: CropTool;
+  /** Virtual groups (frames around chosen images, any folder). */
+  vgroups: VGroupView[] = [];
+  /** Canvas lock (personal): nothing moves; dragging pans. */
+  canvasLocked = false;
+  /** Called after each frame (notes follow the camera). */
+  afterDraw: (cam: Camera, view: { w: number; h: number }) => void = () => {};
+  /** Alignment guides while dragging (world coordinates). */
+  guides: { x: number[]; y: number[] } = { x: [], y: [] };
+  /** Color picker on: the pointer samples what's on screen. */
+  picking = false;
+  pointer: { x: number; y: number } | null = null;
+  lastColor: [number, number, number] | null = null;
 
   constructor(
-    private host: HTMLElement,
+    readonly host: HTMLElement,
     private canvas: HTMLCanvasElement,
     overlay: HTMLElement,
     load: Loader,
-    private events: SceneEvents
+    readonly events: SceneEvents
   ) {
     this.renderer = new Renderer(canvas);
     this.textures = new TextureStore(this.renderer.gl, load);
@@ -108,6 +130,7 @@ export class Scene {
     );
     this.textures.onSize = (p, w, h, exact) => this.sizes.learn(p, w, h, exact);
     this.overlayLayer = new Overlay(overlay);
+    this.cropTool = new CropTool(overlay);
     this.readColors();
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(host);
@@ -140,7 +163,7 @@ export class Scene {
     for (const it of board.items.values()) if (it.kind === "image") paths.set(it.path, `${it.img.size}:${it.img.mtime}`);
     this.textures.reserve(paths.size);
     this.textures.retain(paths);
-    const old = new Set([...this.selection].map((it) => it.path));
+    const old = new Set([...this.selection].map((it) => it.key));
     this.board = board;
     this.selection = new Set([...old].map((p) => board.items.get(p)).filter((x): x is ItemNode => !!x));
     if (this.selection.size !== old.size) this.events.selectionChanged(this.selection.size);
@@ -149,7 +172,11 @@ export class Scene {
       this.drag = null;
       this.dropTarget = null;
     }
-    if (this.zoomedOn) this.zoomedOn = board.items.get(this.zoomedOn.path) ?? null;
+    if (this.zoomedOn) this.zoomedOn = board.items.get(this.zoomedOn.key) ?? null;
+    if (this.cropTool.active) {
+      this.cropTool.abandon();
+      this.events.cropping(false);
+    }
     this.overlayLayer.prune(board);
     this.setQuery(this.query.join(" "));
     if (!keepCamera) this.fit(false);
@@ -304,7 +331,7 @@ export class Scene {
     if (now - this.lastBackground > 700) {
       this.lastBackground = now;
       const order = board.drawItems
-        .filter((it) => it.kind === "image" && !this.textures.atlas.has(it.path))
+        .filter((it) => it.kind === "image" && !it.inst && !this.textures.atlas.has(it.path))
         .map((it) => ({ p: it.path, d: Math.hypot(it.wx - center.x, it.wy - center.y) }))
         .sort((a, b) => a.d - b.d)
         .map((x) => x.p);
@@ -316,14 +343,24 @@ export class Scene {
       this.events.cloudLeft(left);
     }
 
-    this.overlayLayer.draw(board, cam, { w: r.width, h: r.height }, this.selection, this.hierarchy, this.dropTarget);
+    const cropping = this.cropTool.active;
+    this.overlayLayer.draw(board, cam, { w: r.width, h: r.height }, cropping ? new Set() : this.selection, this.hierarchy, this.dropTarget, {
+      locked: this.canvasLocked, guides: this.guides, vgroups: this.vgroups
+    });
+    this.afterDraw(cam, { w: r.width, h: r.height });
+    if (cropping) this.cropTool.draw(cam);
+    // The drawing buffer can only be read now, before the browser shows it.
+    if (this.picking && this.pointer) {
+      this.lastColor = r.readPixel(this.pointer.x, this.pointer.y);
+      this.events.colorAt(this.lastColor, this.pointer);
+    }
     const fps = this.frames.length;
     this.events.stats({ visible, drawCalls: r.drawCalls, fps, atlas: this.textures.atlas.size, loading: this.textures.busy });
   }
 
   // ---------- input ----------
 
-  private local(e: { clientX: number; clientY: number }) {
+  local(e: { clientX: number; clientY: number }) {
     const r = this.host.getBoundingClientRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   }
@@ -334,12 +371,20 @@ export class Scene {
     host.addEventListener("wheel", (e) => { this.lastInput = performance.now(); this.onWheel(e); }, { passive: false, signal });
     // Controls floating over the canvas (download status, file links) handle their own clicks.
     const onControl = (e: Event) => !!(e.target as HTMLElement | null)?.closest?.("[data-canvas-control]");
-    host.addEventListener("pointerdown", (e) => !onControl(e) && this.onDown(e), { signal });
-    host.addEventListener("pointermove", (e) => { if (this.drag) this.lastInput = performance.now(); this.onMove(e); }, { signal });
-    host.addEventListener("pointerup", (e) => this.onUp(e), { signal });
+    host.addEventListener("pointerdown", (e) => !onControl(e) && onDown(this, e), { signal });
+    host.addEventListener("pointermove", (e) => { if (this.drag) this.lastInput = performance.now(); onMove(this, e); }, { signal });
+    host.addEventListener("pointerup", (e) => onUp(this, e), { signal });
     host.addEventListener("pointercancel", () => this.cancelDrag(), { signal });
+    host.addEventListener("pointerleave", () => {
+      if (!this.picking) return;
+      this.pointer = null;
+      this.lastColor = null;
+      this.events.colorAt(null, { x: 0, y: 0 });
+    }, { signal });
     host.addEventListener("dblclick", (e) => !onControl(e) && this.onDouble(e), { signal });
     host.addEventListener("click", (e) => {
+      const fold = (e.target as HTMLElement | null)?.closest?.("[data-collapse]") as HTMLElement | null;
+      if (fold) return this.events.toggleCollapse(fold.dataset.collapse ?? "");
       const open = (e.target as HTMLElement | null)?.closest?.("[data-open]") as HTMLElement | null;
       const it = open && this.board?.items.get(open.dataset.open ?? "");
       if (it) this.events.openFile(it);
@@ -357,7 +402,7 @@ export class Scene {
     }, { signal });
   }
 
-  private labelGroup(target: EventTarget | null): GroupNode | null {
+  labelGroup(target: EventTarget | null): GroupNode | null {
     const label = (target as HTMLElement | null)?.closest?.(".group-label") as HTMLElement | null;
     return label ? this.board?.groups.get(label.dataset.group ?? "") ?? null : null;
   }
@@ -385,207 +430,6 @@ export class Scene {
     }
   }
 
-  private startGroupDrag(g: GroupNode, w: { x: number; y: number }) {
-    pinAll(this.board!);
-    this.drag = { kind: "group", g, sx: w.x, sy: w.y, ox: g.x, oy: g.y, before: snapshot([], [g]), moved: false };
-  }
-
-  private onDown(e: PointerEvent) {
-    if (!this.board) return;
-    const p = this.local(e);
-    const w = this.toWorld(p.x, p.y);
-    const target = e.target as HTMLElement;
-    const handle = target.dataset?.handle;
-    // Right-click is left to the contextmenu event; capturing the pointer
-    // here would hide which element (a folder name) was clicked.
-    if (e.button === 2) return;
-    this.anim = null;
-    this.host.setPointerCapture(e.pointerId);
-    if (e.button === 1 || this.space || (e.button === 0 && e.altKey && e.shiftKey)) {
-      this.drag = { kind: "pan", sx: p.x, sy: p.y, cx: this.cam.x, cy: this.cam.y };
-      return;
-    }
-    if (e.button !== 0) return;
-    const sel = [...this.selection];
-    if (sel.length && handle === "scale") {
-      const corner = target.dataset.corner ?? "se";
-      const anchor = anchorFor(sel, corner);
-      const before = beforeEdit(this.board, sel);
-      for (const it of sel) freeze(it.group);
-      this.drag = {
-        kind: "scale", items: sel, before, ax: anchor.x, ay: anchor.y,
-        d0: Math.max(1, Math.hypot(w.x - anchor.x, w.y - anchor.y)),
-        starts: new Map(sel.map((it) => [it, { cx: it.wx + it.ww / 2, cy: it.wy + it.wh / 2, w: it.w }]))
-      };
-      return;
-    }
-    if (sel.length === 1 && handle === "rotate") {
-      const it = sel[0];
-      const before = beforeEdit(this.board, sel);
-      freeze(it.group);
-      this.drag = { kind: "rotate", it, before, a0: Math.atan2(w.y - (it.wy + it.wh / 2), w.x - (it.wx + it.ww / 2)), r0: it.rot };
-      return;
-    }
-    const labelled = this.labelGroup(target);
-    if (labelled) return this.startGroupDrag(labelled, w);
-    const it = itemAt(this.board, w.x, w.y);
-    if (it) {
-      if (e.shiftKey || e.metaKey) {
-        if (this.selection.has(it)) this.selection.delete(it);
-        else this.selection.add(it);
-        this.events.selectionChanged(this.selection.size);
-      } else if (!this.selection.has(it)) this.select([it]);
-      const items = [...this.selection];
-      this.drag = {
-        kind: "items", sx: w.x, sy: w.y, moved: false, before: null, frames: null,
-        starts: new Map(items.map((x) => [x, { x: x.x, y: x.y }]))
-      };
-      this.invalidate();
-      return;
-    }
-    const header = headerAt(this.board, w.x, w.y);
-    if (header) return this.startGroupDrag(header, w);
-    this.drag = { kind: "marquee", sx: p.x, sy: p.y, additive: e.shiftKey || e.metaKey };
-  }
-
-  private onMove(e: PointerEvent) {
-    const d = this.drag;
-    if (!d || !this.board) return;
-    const p = this.local(e);
-    const w = this.toWorld(p.x, p.y);
-    const touched = new Set<GroupNode>();
-    switch (d.kind) {
-      case "pan":
-        this.cam.x = d.cx - (p.x - d.sx) / this.cam.zoom;
-        this.cam.y = d.cy - (p.y - d.sy) / this.cam.zoom;
-        break;
-      case "items": {
-        const dx = w.x - d.sx;
-        const dy = w.y - d.sy;
-        if (!d.moved && Math.hypot(dx, dy) * this.cam.zoom < 4) return;
-        if (!d.before) {
-          // First real movement: remember where every frame was (drop
-          // targets are judged against those), then lift the images on top.
-          d.frames = new Map(this.board.drawGroups.map((g) => [g, { x0: g.wx, y0: g.wy, x1: g.wx + g.w, y1: g.wy + g.h }]));
-          d.before = beforeEdit(this.board, [...d.starts.keys()]);
-          for (const it of d.starts.keys()) freeze(it.group);
-          const lifted = [...d.starts.keys()].sort((a, b) => a.order - b.order);
-          let z = this.board.maxZ;
-          for (const it of lifted) it.z = ++z;
-          layoutBoard(this.board);
-        }
-        d.moved = true;
-        for (const [it, s] of d.starts) {
-          it.x = s.x + dx;
-          it.y = s.y + dy;
-          touched.add(it.group);
-        }
-        this.dropTarget = dropTargetAt(d.frames!, [...d.starts.keys()], w);
-        break;
-      }
-      case "group": {
-        if (!d.moved && Math.hypot(w.x - d.sx, w.y - d.sy) * this.cam.zoom < 4) return;
-        d.moved = true;
-        d.g.x = d.ox + (w.x - d.sx);
-        d.g.y = d.oy + (w.y - d.sy);
-        touched.add(d.g);
-        break;
-      }
-      case "scale": {
-        d.moved = true;
-        const s = Math.max(0.02, Math.hypot(w.x - d.ax, w.y - d.ay) / d.d0);
-        for (const [it, st] of d.starts) {
-          it.w = Math.max(12, st.w * s);
-          const cx = d.ax + (st.cx - d.ax) * (it.w / st.w);
-          const cy = d.ay + (st.cy - d.ay) * (it.w / st.w);
-          it.x = cx - it.group.x - it.w / 2;
-          it.y = cy - it.group.y - it.w / it.aspect / 2;
-          touched.add(it.group);
-        }
-        break;
-      }
-      case "rotate": {
-        d.moved = true;
-        const it = d.it;
-        const cx = it.wx + it.ww / 2;
-        const cy = it.wy + it.wh / 2;
-        let rot = d.r0 + ((Math.atan2(w.y - cy, w.x - cx) - d.a0) * 180) / Math.PI;
-        if (e.shiftKey) rot = Math.round(rot / 15) * 15;
-        it.rot = ((rot % 360) + 540) % 360 - 180;
-        touched.add(it.group);
-        break;
-      }
-      case "marquee": {
-        const m = this.overlayLayer.marquee;
-        const x = Math.min(d.sx, p.x), y = Math.min(d.sy, p.y);
-        Object.assign(m.style, { transform: `translate(${x}px, ${y}px)`, width: `${Math.abs(p.x - d.sx)}px`, height: `${Math.abs(p.y - d.sy)}px` });
-        m.hidden = Math.hypot(p.x - d.sx, p.y - d.sy) < 4;
-        return;
-      }
-    }
-    for (const g of touched) layoutGroup(g);
-    this.invalidate();
-  }
-
-  private onUp(e: PointerEvent) {
-    const d = this.drag;
-    this.drag = null;
-    if (!d || !this.board) return;
-    const p = this.local(e);
-    const board = this.board;
-    const emit = (before: Snapshot) => {
-      layoutBoard(board);
-      this.events.edit({ before, after: snapshot(before.items.keys(), before.groups.keys()) });
-    };
-    switch (d.kind) {
-      case "items": {
-        if (!d.moved || !d.before) {
-          if (!(e.shiftKey || e.metaKey)) {
-            const w = this.toWorld(p.x, p.y);
-            const it = itemAt(board, w.x, w.y);
-            if (it) this.select([it]);
-          }
-          break;
-        }
-        const target = this.dropTarget;
-        this.dropTarget = null;
-        const items = [...d.starts.keys()];
-        if (target && items.every((it) => it.group !== target)) {
-          const w = this.toWorld(p.x, p.y);
-          applySnapshot(board, d.before);
-          this.events.moveFiles(items, target, e.altKey, w);
-          break;
-        }
-        emit(d.before);
-        break;
-      }
-      case "group":
-        if (d.moved) emit(d.before);
-        else this.select(d.g.items, e.shiftKey || e.metaKey);
-        break;
-      case "scale":
-      case "rotate":
-        // A click on a handle that didn't drag changes nothing (and keeps a
-        // tidy folder tidy).
-        if (d.moved) emit(d.before);
-        else applySnapshot(board, d.before);
-        break;
-      case "marquee": {
-        this.overlayLayer.marquee.hidden = true;
-        const a = this.toWorld(Math.min(d.sx, p.x), Math.min(d.sy, p.y));
-        const b = this.toWorld(Math.max(d.sx, p.x), Math.max(d.sy, p.y));
-        if (Math.hypot(p.x - d.sx, p.y - d.sy) < 4) {
-          if (!d.additive) this.select([]);
-          break;
-        }
-        const hits = board.drawItems.filter((it) => it.maxX >= a.x && it.minX <= b.x && it.maxY >= a.y && it.minY <= b.y);
-        this.select(hits, d.additive);
-        break;
-      }
-    }
-    this.invalidate();
-  }
-
   /** Drop a drag in progress and put everything back (Escape, or the
    *  system took the pointer away). True if there was one. */
   cancelDrag(): boolean {
@@ -593,6 +437,7 @@ export class Scene {
     if (!d) return false;
     this.drag = null;
     this.dropTarget = null;
+    this.guides = { x: [], y: [] };
     this.overlayLayer.marquee.hidden = true;
     const before = "before" in d ? d.before : null;
     if (before && this.board) applySnapshot(this.board, before);
@@ -601,7 +446,8 @@ export class Scene {
   }
 
   private onDouble(e: MouseEvent) {
-    if (!this.board) return;
+    if (!this.board || this.picking) return;
+    if (this.cropTool.active) return this.endCrop(true);
     const p = this.local(e);
     const w = this.toWorld(p.x, p.y);
     const labelled = this.labelGroup(e.target);
@@ -612,16 +458,90 @@ export class Scene {
     if (g) this.fitGroup(g);
   }
 
-  /** Change the selection's layout as one undoable edit (flip, arrange, ...). */
-  transformSelection(fn: (items: ItemNode[]) => void) {
+  /** Change the selection's layout as one undoable edit (flip, arrange, ...).
+   *  Locked images (and everything, on a locked canvas) are left out unless
+   *  `includeLocked` (for changes that don't move anything: lock, opacity, gray). */
+  transformSelection(fn: (items: ItemNode[]) => void, includeLocked = false) {
     if (!this.board || !this.selection.size) return;
-    const items = [...this.selection];
+    const items = includeLocked ? [...this.selection] : [...this.selection].filter((it) => !it.locked && !this.canvasLocked);
+    if (!items.length) return;
     const before = beforeEdit(this.board, items);
     for (const it of items) freeze(it.group);
     layoutBoard(this.board);
     fn(items);
     layoutBoard(this.board);
     this.events.edit({ before, after: snapshot(before.items.keys(), before.groups.keys()) });
+    this.invalidate();
+  }
+
+  // ---------- crop, grayscale, color picker ----------
+
+  get cropping() {
+    return this.cropTool.active;
+  }
+
+  /** Crop one image (shows the whole picture with crop handles). */
+  startCrop(it: ItemNode) {
+    if (!this.board || it.kind !== "image") return;
+    if (this.cropTool.active) this.endCrop(true);
+    this.cancelDrag();
+    this.select([it]);
+    this.cropTool.begin(this.board, it);
+    this.events.cropping(true);
+    this.invalidate();
+  }
+
+  /** Keep (Enter, click outside) or cancel (Esc) the crop in progress. */
+  endCrop(keep: boolean) {
+    if (!this.board || !this.cropTool.active) return;
+    const change = this.cropTool.end(this.board, keep);
+    if (change) this.events.edit(change);
+    this.events.cropping(false);
+    this.invalidate();
+  }
+
+  /** Show the whole picture again while cropping. */
+  resetPendingCrop() {
+    this.cropTool.reset();
+    this.invalidate();
+  }
+
+  /** Every image in grayscale: a personal view setting, never saved to the board. */
+  setGrayAll(on: boolean) {
+    this.renderer.grayAll = on;
+    this.invalidate();
+  }
+
+  setVGroups(v: VGroupView[]) {
+    this.vgroups = v;
+    this.invalidate();
+  }
+
+  /** Glide to a saved view: a world rectangle. */
+  goToRect(x: number, y: number, w: number, h: number) {
+    this.zoomedOn = null;
+    this.goTo(this.cameraFor(x, y, w, h, 0));
+  }
+
+  /** The world rectangle on screen now. */
+  viewRect() {
+    return { x: this.cam.x, y: this.cam.y, w: this.renderer.width / this.cam.zoom, h: this.renderer.height / this.cam.zoom };
+  }
+
+  setCanvasLocked(on: boolean) {
+    this.canvasLocked = on;
+    if (on) this.cancelDrag();
+    this.host.classList.toggle("locked", on);
+    this.invalidate();
+  }
+
+  setPicking(on: boolean) {
+    this.picking = on;
+    this.host.classList.toggle("picking", on);
+    if (!on) {
+      this.pointer = null;
+      this.lastColor = null;
+    }
     this.invalidate();
   }
 

@@ -2,7 +2,8 @@ import { type Board, type GroupNode, type ItemNode, LABEL, matchesQuery } from "
 import type { FolderStyle } from "../lib/prefs";
 import type { TextureStore } from "./textures";
 import { type FolderColors, drawFolder } from "./folders.js";
-import { type Camera, type RGBA, MODE_ATLAS, MODE_DOT, MODE_SINGLE, MODE_SOLID, type Renderer } from "./renderer.js";
+import { type Camera, type RGBA, GRAY, MODE_ATLAS, MODE_DOT, MODE_SINGLE, MODE_SOLID, type Renderer } from "./renderer.js";
+import { cropUv } from "../lib/crop.js";
 
 // One frame of the board into the renderer: folder frames, then images (with
 // a level of detail chosen by on-screen size) and file tiles, then unread dots.
@@ -46,7 +47,7 @@ export function drawBoard(
   for (const it of board.drawItems) {
     if (it.minX > vx1 || it.minY > vy1 || it.maxX < vx0 || it.maxY < vy0) continue;
     visible += 1;
-    const alpha = dim && !matchesQuery(it, query) ? 0.14 : 1;
+    const alpha = (dim && !matchesQuery(it, query) ? 0.14 : 1) * it.opacity;
     const cx = it.wx + it.ww / 2;
     const cy = it.wy + it.wh / 2;
     const rot = (it.rot * Math.PI) / 180;
@@ -60,7 +61,9 @@ export function drawBoard(
       if (it.isNew && it.ww * cam.zoom > 28) dots.push(it);
       continue;
     }
-    const screen = Math.max(it.ww, it.wh) * cam.zoom * dpr;
+    // A crop shows part of the picture bigger, so it needs a finer tier.
+    const zoomIn = it.crop ? 1 / Math.min(it.crop[2] - it.crop[0], it.crop[3] - it.crop[1]) : 1;
+    const screen = Math.max(it.ww, it.wh) * cam.zoom * dpr * zoomIn;
     const dist = Math.hypot(cx - center.x, cy - center.y) * cam.zoom;
     const prio = screen - dist * 0.02;
     const want = screen > 300 ? "1024" : screen > 72 ? "256" : null;
@@ -72,12 +75,13 @@ export function drawBoard(
         tex = want === "1024" ? textures.single(it.path, "256") : null;
       }
     }
+    const gray = it.gray ? GRAY : 0;
     if (tex) {
-      r.push(cx, cy, it.ww / 2, it.wh / 2, rot, it.fx, it.fy, null, 0, MODE_SINGLE, [1, 1, 1, alpha], radius, tex);
+      r.push(cx, cy, it.ww / 2, it.wh / 2, rot, it.fx, it.fy, cropUv(it.crop, null), 0, MODE_SINGLE + gray, [1, 1, 1, alpha], radius, tex);
     } else {
       const slot = textures.atlas.get(it.path);
       if (slot) {
-        r.push(cx, cy, it.ww / 2, it.wh / 2, rot, it.fx, it.fy, slot.uv, slot.layer, MODE_ATLAS, [1, 1, 1, alpha], radius);
+        r.push(cx, cy, it.ww / 2, it.wh / 2, rot, it.fx, it.fy, cropUv(it.crop, slot.uv), slot.layer, MODE_ATLAS + gray, [1, 1, 1, alpha], radius);
       } else {
         textures.want(it.path, "atlas", prio - 1000);
         const c = it.img.onlineOnly ? colors.offline : colors.placeholder;

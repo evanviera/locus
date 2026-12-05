@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Backend } from "../ipc";
 import type { GroupNode, ItemNode } from "../lib/board";
-import { groupAt, isFile, layoutBoard, tidy } from "../lib/board.js";
+import { isFile, layoutBoard, tidy } from "../lib/board.js";
 import { arrangeInRows, matchSizes } from "../lib/arrange.js";
 import type { Session } from "../lib/session";
 import { Scene, snapshot } from "../canvas/scene.js";
@@ -16,6 +16,11 @@ import { CloudStatus } from "./CloudStatus.js";
 import { ConfirmDialog, type ConfirmRequest } from "./ConfirmDialog.js";
 import { ArrangePanel } from "./ArrangePanel.js";
 import { useArrange } from "./useArrange.js";
+import { useReferenceTools } from "./useReferenceTools.js";
+import { ColorPicker } from "./ColorPicker.js";
+import { CompactBar } from "./CompactBar.js";
+import { sourceOf } from "../lib/board.js";
+import { useBoardObjects } from "./useBoardObjects.js";
 
 interface Props {
   backend: Backend;
@@ -53,42 +58,51 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
   const [cloudPaused, setCloudPaused] = useState(false);
   const showStats = new URLSearchParams(location.search).has("stats");
   const arrangeBoard = useArrange(session);
+  const tools = useReferenceTools(sceneRef, hostRef, session, setNotice);
+  const toolEvents = useRef(tools.events);
+  toolEvents.current = tools.events;
+  const toolsRef = useRef(tools);
+  toolsRef.current = tools;
+  const objs = useBoardObjects(sceneRef, hostRef, session, backend, setNotice);
+  const objsRef = useRef(objs);
+  objsRef.current = objs;
 
   const board = session.board;
   let imageCount = 0;
-  for (const it of board.items.values()) if (!isFile(it)) imageCount += 1;
+  for (const it of board.items.values()) if (!isFile(it) && !it.inst) imageCount += 1;
 
   // Create the scene once per session.
   useEffect(() => {
     const scene = new Scene(hostRef.current!, canvasRef.current!, overlayRef.current!, (p, t) => backend.loadThumb(p, t), {
       edit: (change) => session.edit(change),
       moveFiles: (items, to, copy, at) => void session.moveFiles(items, to, copy, at),
-      openViewer: (it) => setViewer(it),
+      openViewer: (it) => setViewer(sourceOf(session.board, it)),
       openFile: (it) => void backend.openFile(it.path),
       contextMenu: (target, at) => openMenu(target, at),
       selectionChanged: (n) => setSelected(n),
       stats: (s) => showStats && setStats(s),
       cloudLeft: (n) => setCloudLeft(n),
-      sizesLearned: (items) => session.write(items, [])
+      sizesLearned: (items) => session.write(items, []),
+      colorAt: (rgb, at) => toolEvents.current.colorAt(rgb, at),
+      colorPicked: (rgb) => toolEvents.current.colorPicked(rgb),
+      cropping: (on) => toolEvents.current.cropping(on),
+      dragOut: (items) => objsRef.current.dragOut(items),
+      toggleCollapse: (path) => objsRef.current.toggleCollapse(path)
     });
     sceneRef.current = scene;
+    scene.setGrayAll(tools.grayAll);
     scene.hierarchy = folderStyleRef.current;
     if (!backend.native) (window as unknown as { __locus: unknown }).__locus = { session, scene };
     scene.setBoard(session.board, false);
+    const detach = objsRef.current.attach(scene, overlayRef.current!);
     session.onBoard = (b, keep) => {
       scene.setBoard(b, keep);
+      objsRef.current.refresh();
       setVersion((v) => v + 1);
     };
     session.onNotice = (text, undo) => setNotice({ text, undo });
     session.ask = (q) => new Promise((resolve) => setConfirmReq({ ...q, resolve }));
     const offFiles = backend.on("files-changed", () => void session.reload(true));
-    const offDrop = backend.onDrop((paths, at) => {
-      const host = hostRef.current?.getBoundingClientRect();
-      if (!host || at.x < host.left || at.y < host.top || at.x > host.right || at.y > host.bottom) return;
-      const w = scene.toWorld(at.x - host.left, at.y - host.top);
-      const g = groupAt(session.board, w.x, w.y);
-      void session.importDropped(paths, g ?? { path: "", name: session.board.rootName }, w);
-    });
     // Letting go of Space in another window must not leave the hand tool on.
     const onBlur = () => scene.setSpace(false);
     window.addEventListener("blur", onBlur);
@@ -96,9 +110,9 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
     return () => {
       offFiles();
       offLayout();
-      offDrop();
       window.removeEventListener("blur", onBlur);
       void session.flush();
+      detach();
       scene.dispose();
       sceneRef.current = null;
     };
@@ -137,7 +151,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
   const step = useCallback((dir: number) => {
     setViewer((cur) => {
       if (!cur) return cur;
-      const list = cur.group.items.filter((it) => !isFile(it));
+      const list = cur.group.items.filter((it) => !isFile(it) && !it.inst);
       const i = list.indexOf(cur);
       return list[(i + dir + list.length) % list.length] ?? cur;
     });
@@ -176,7 +190,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       board: session.board,
       fullPath: (p) => (p ? `${session.root}${sep}${p.split("/").join(sep)}` : session.root),
       zoomTo: (it) => scene.toggleZoom(it),
-      view: (it) => setViewer(it),
+      view: (it) => setViewer(sourceOf(session.board, it)),
       openFile: (it) => void backend.openFile(it.path),
       reveal: (p) => void backend.reveal(p),
       copyImage: (it) =>
@@ -204,13 +218,40 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       renameFolder: (g) => void session.renameFolder(g),
       rescan: () => void session.reload(true),
       arrangeBoard: () => arrangeBoard.start(null),
-      arrangeFolder: (g) => arrangeBoard.start(g)
+      arrangeFolder: (g) => arrangeBoard.start(g),
+      crop: (it) => tools.crop(it),
+      resetCrop: (items) => tools.resetCrop(items),
+      duplicate: (items) => tools.duplicate(items),
+      removeInstances: (items) => tools.removeInstances(items),
+      toggleGray: (items) => tools.toggleGray(items),
+      grayAll: tools.grayAll,
+      toggleGrayAll: () => tools.command("gray-all"),
+      pickColor: () => tools.setPicking(true),
+      onTop: tools.onTop,
+      compact: tools.compact,
+      windowCommand: (cmd) => tools.command(cmd),
+      addNote: (at) => objs.addNote(at),
+      caption: (it) => objs.caption(it),
+      toggleLock: (items) => objs.toggleLock(items),
+      canvasLocked: objs.canvasLocked,
+      toggleCanvasLock: objs.toggleCanvasLock,
+      setOpacity: (v, items) => objs.setOpacity(v, items),
+      group: (items) => objs.group(items),
+      ungroup: (items) => objs.ungroup(items),
+      inGroup: (items) => objs.vgroupsOf(items).length > 0,
+      saveView: () => void objs.saveView(),
+      toggleCollapse: (g) => objs.toggleCollapse(g.path),
+      collapseAll: (on) => objs.collapseAll(on),
+      exportPng: (scope) => void objs.exportPng(scope),
+      newWindow: () => void backend.newWindow()
     };
   };
 
   function openMenu(target: ItemNode | GroupNode | null, at: { x: number; y: number }) {
     const a = actions();
-    const items = !target ? canvasMenu(a) : "img" in target ? itemMenu(a, target, sel()) : groupMenu(a, target);
+    const scene = sceneRef.current!;
+    const local = scene.local({ clientX: at.x, clientY: at.y });
+    const items = !target ? canvasMenu(a, scene.toWorld(local.x, local.y)) : "img" in target ? itemMenu(a, target, sel()) : groupMenu(a, target);
     setMenu({ ...at, items });
   }
 
@@ -218,6 +259,8 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
     (cmd: string) => {
       const scene = sceneRef.current;
       if (!scene) return;
+      if (toolsRef.current.command(cmd)) return;
+      if (objsRef.current.command(cmd)) return;
       switch (cmd) {
         case "undo": return void session.undo();
         case "redo": return void session.redo();
@@ -245,12 +288,22 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       const scene = sceneRef.current;
       if (!scene || viewer || confirmReq || arrangeBoard.open) return;
       const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select");
+      if (!typing && tools.key(e)) return;
+      if (!typing && objsRef.current.key(e)) return;
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); runCommand(e.shiftKey ? "redo" : "undo"); return; }
       if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); runCommand("find"); return; }
       if (mod && e.key === "0") { e.preventDefault(); scene.fit(); return; }
       if (mod && e.key === "\\") { e.preventDefault(); runCommand("sidebar"); return; }
       if (mod && e.key.toLowerCase() === "a" && !typing) { e.preventDefault(); scene.select(board.drawItems); return; }
+      if (mod && e.key.toLowerCase() === "d" && !typing) { e.preventDefault(); tools.duplicate(); return; }
+      if (mod && !e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); void backend.newWindow(); return; }
+      if (mod && e.shiftKey && !typing) {
+        const k = e.key.toLowerCase();
+        const cmd = k === "t" ? "on-top" : k === "m" ? "compact" : k === "f" ? "fit-window" : null;
+        // The native menu takes these first where it has them (as with Undo).
+        if (cmd) { e.preventDefault(); tools.command(cmd); return; }
+      }
       if (mod && e.key.toLowerCase() === "c" && !typing && !window.getSelection()?.toString()) {
         const items = sel();
         if (!items.length) return;
@@ -273,6 +326,11 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         case "h": case "H": flip("x"); break;
         case "v": case "V": flip("y"); break;
         case "r": case "R": resetTransform(); break;
+        case "c": case "C": if (items.length === 1) tools.crop(items[0]); break;
+        case "g": e.shiftKey ? tools.command("gray-all") : tools.toggleGray(); break;
+        case "G": tools.command("gray-all"); break;
+        case "i": case "I": tools.setPicking(!tools.picking); break;
+        case "Backspace": case "Delete": if (items.some((it) => it.inst)) { e.preventDefault(); tools.removeInstances(); } break;
         case "/": e.preventDefault(); runCommand("find"); break;
         case "=": case "+": scene.zoomAt(scene.renderer.width / 2, scene.renderer.height / 2, 1.25); break;
         case "-": scene.zoomAt(scene.renderer.width / 2, scene.renderer.height / 2, 0.8); break;
@@ -288,7 +346,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       window.removeEventListener("keyup", up);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewer, runCommand, board, confirmReq, arrangeBoard.open]);
+  }, [viewer, runCommand, board, confirmReq, arrangeBoard.open, tools.picking, tools.compact, tools.grayAll, tools.onTop]);
 
   const onQuery = (q: string) => {
     setQuery(q);
@@ -308,11 +366,11 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
   };
 
   return (
-    <div className="app-shell">
-      <Toolbar
+    <div className={tools.compact ? "app-shell compact" : "app-shell"}>
+      {!tools.compact && <Toolbar
         name={board.rootName}
         images={imageCount}
-        files={board.items.size - imageCount}
+        files={board.items.size - imageCount - [...board.instances.values()].reduce((a, l) => a + l.length, 0)}
         folders={board.groups.size}
         people={session.people}
         missing={session.missing}
@@ -331,10 +389,21 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         onTheme={onTheme}
         onToggleSidebar={() => setSidebar((s) => !s)}
         onClose={onClose}
-      />
+      />}
       <div className="workspace">
-        {sidebar && <Sidebar board={board} onPick={(g) => sceneRef.current?.fitGroup(g)} />}
-        <div className="canvas-host" ref={hostRef} data-testid="canvas">
+        {sidebar && !tools.compact && (
+          <Sidebar
+            board={board}
+            onPick={(g) => sceneRef.current?.fitGroup(g)}
+            views={objs.views}
+            onView={objs.goView}
+            onRenameView={(id) => void objs.renameView(id)}
+            onDeleteView={objs.deleteView}
+            onSaveView={() => void objs.saveView()}
+            onToggleCollapse={(g) => objs.toggleCollapse(g.path)}
+          />
+        )}
+        <div className={tools.collecting ? "canvas-host collecting" : "canvas-host"} ref={hostRef} data-testid="canvas">
           <canvas ref={canvasRef} />
           <div className="overlay" ref={overlayRef} />
           {showStats && (
@@ -342,7 +411,32 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
               {stats.fps} fps · {stats.visible.toLocaleString()} visible · {stats.drawCalls} draws · {stats.atlas.toLocaleString()} thumbs{stats.loading ? " · loading" : ""}
             </div>
           )}
-          {selected > 1 && <div className="selection-count">{selected} selected</div>}
+          {selected > 1 && !tools.picking && !tools.cropping && <div className="selection-count">{selected} selected</div>}
+          {objs.canvasLocked && (
+            <div className="lock-chip" data-canvas-control>
+              <span>Canvas locked</span>
+              <button className="btn small" onClick={objs.toggleCanvasLock}>Unlock <kbd>⇧L</kbd></button>
+            </div>
+          )}
+          {tools.compact && (
+            <CompactBar onTop={tools.onTop} onToggleTop={() => tools.command("on-top")} onFitWindow={() => tools.command("fit-window")} onExit={() => tools.command("compact")} />
+          )}
+          {tools.picking && (
+            <ColorPicker
+              hover={tools.hover}
+              picked={tools.picked}
+              onCopy={(text, what) => void copyText(text).then(() => setNotice({ text: `Copied ${what}.` }), () => setNotice({ text: "Couldn't copy." }))}
+              onClose={() => tools.setPicking(false)}
+            />
+          )}
+          {tools.cropping && (
+            <div className="crop-hint" data-canvas-control>
+              <span>Drag the edges to crop, drag inside to move the picture</span>
+              <span><kbd>↩</kbd> Done</span>
+              <span><kbd>Esc</kbd> Cancel</span>
+              <button className="btn small" onClick={() => tools.resetCrop()}>Show all</button>
+            </div>
+          )}
           {cloudLeft > 0 && (
             <CloudStatus
               left={cloudLeft}

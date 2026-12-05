@@ -29,9 +29,14 @@ notify = "8"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 rfd = "0.15"
 open = "5"
+# Saving images dragged in from a browser by URL (same TLS setup as the updater).
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
+# Dragging images out of the window into other apps.
+tauri-plugin-drag = "2.1"
 
 [dev-dependencies]
 tempfile = "3"

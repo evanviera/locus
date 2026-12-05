@@ -23,6 +23,22 @@ Part of the [Forme](https://forme.md) suite. Branding follows [evanviera/forme-b
 | Look closely | Double-click or Enter. Arrows step through the folder |
 | Find | ⌘F or `/`, then Enter / Shift+Enter to fly between matches |
 | Undo / redo | ⌘Z / ⇧⌘Z (including file moves) |
+| Add images | Paste (⌘V) a screenshot or copied image, or drag images in from a browser or Finder. They're saved into the folder under the pointer (the board folder on empty canvas), with the web address they came from |
+| Crop | `C`, then drag the edges; drag inside to move the picture; Enter keeps it, Esc cancels. The file is never changed |
+| Grayscale | `G` for the selection; with nothing selected (or ⇧G), the whole canvas, just for you |
+| Duplicate on the canvas | ⌘D. Another copy of the image on the board (its own crop, flip, grayscale) without copying the file. ⌫ removes a duplicate |
+| Pick a color | `I`, then click; HEX is copied, RGB and HSV are one click away |
+| Float over other apps | ⇧⌘T keeps Locus on top; ⇧⌘M is compact mode (no toolbar, any small size); ⇧⌘F fits the window to the selection |
+| Notes and captions | `N` adds a note under the pointer (# headings, - bullets, **bold**, *italic*). Right-click an image > Add caption. Double-click to edit, drag to move, drag the right edge for width |
+| Group without moving files | ⌘G groups the selection (any folders); drag the group's name to move them together, double-click it to rename; ⇧⌘G ungroups |
+| Lock | `L` locks the selection in place (shared); ⇧L locks the whole canvas, just for you. Dragging something locked pans |
+| Opacity | Right-click > Opacity |
+| Align, distribute, same size | Right-click a selection > Align and distribute / Make the same. Dragged images snap to their neighbors' edges and centers (hold ⌘ to stop snapping) |
+| Collapse a folder | The arrow by its name, or in the sidebar. Just for you |
+| Saved views | The + by Views in the sidebar; ⌘1 to ⌘9 jump to them. Shared with everyone on the folder |
+| Export a picture | Right-click > Export as PNG (selection), Export folder as PNG, or Export board as PNG |
+| Drag out | Drag images out of the window into Photoshop, Blender, Slack or Finder (the files themselves) |
+| More windows | ⌘N. Each window shows its own board, or the same board from another angle |
 
 ## How the board is stored
 
@@ -33,7 +49,7 @@ Part of the [Forme](https://forme.md) suite. Branding follows [evanviera/forme-b
   thumbs/               small shared previews, so teammates don't download originals
 ```
 
-Each computer writes only its own file, so sync services never see two people editing one file. Locus merges all of them; the newest change to each image wins. Images that move on disk are recognised by file id, then by name and size, and keep their size and rotation in their new box. See [docs/plan.md](docs/plan.md) for the full design.
+Each computer writes only its own file, so sync services never see two people editing one file. Locus merges all of them; the newest change to each image wins. Crops, grayscale and duplicates on the canvas are part of a person's file too (duplicates are stored as instances that point at one image file). Notes, captions, groups, saved views, image locks and opacity are shared the same way (notes, groups and views are "objects" in each person's file). Always on top, compact mode, grayscale for the whole canvas, the canvas lock and collapsed folders stay on your computer. Images that move on disk are recognised by file id, then by name and size, and keep their size and rotation in their new box. See [docs/plan.md](docs/plan.md) for the full design and [docs/roadmap.md](docs/roadmap.md) for what comes next.
 
 ## Develop
 

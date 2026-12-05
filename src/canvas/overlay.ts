@@ -1,6 +1,17 @@
 import { type Board, type GroupNode, type ItemNode, LABEL } from "../lib/board.js";
 import type { Camera } from "./renderer";
 import type { FolderStyle } from "../lib/prefs";
+import type { VGroupView } from "./scene";
+
+export interface OverlayExtras {
+  /** Canvas lock: no handles. */
+  locked: boolean;
+  /** Snapping guides (world coordinates). */
+  guides: { x: number[]; y: number[] };
+  vgroups: VGroupView[];
+}
+
+const VPAD = 14;
 
 // The DOM layer drawn over the canvas: folder names (also the handle for
 // dragging a group), tiles for files that aren't pictures (with a link that
@@ -13,6 +24,8 @@ export class Overlay {
   private labels = new Map<GroupNode, HTMLDivElement>();
   private tiles = new Map<ItemNode, HTMLDivElement>();
   private outlines: HTMLDivElement[] = [];
+  private guideEls: HTMLDivElement[] = [];
+  private vgroupEls = new Map<string, HTMLDivElement>();
   readonly frame: HTMLDivElement;
   readonly marquee: HTMLDivElement;
 
@@ -41,14 +54,14 @@ export class Overlay {
       }
     }
     for (const [it, tile] of this.tiles) {
-      if (board.items.get(it.path) !== it) {
+      if (board.items.get(it.key) !== it) {
         tile.remove();
         this.tiles.delete(it);
       }
     }
   }
 
-  draw(board: Board, cam: Camera, view: { w: number; h: number }, selection: Set<ItemNode>, style: FolderStyle, dropTarget: GroupNode | null) {
+  draw(board: Board, cam: Camera, view: { w: number; h: number }, selection: Set<ItemNode>, style: FolderStyle, dropTarget: GroupNode | null, extra: OverlayExtras) {
     const { zoom } = cam;
     const vx0 = cam.x, vy0 = cam.y, vx1 = cam.x + view.w / zoom, vy1 = cam.y + view.h / zoom;
     const sx = (x: number) => (x - cam.x) * zoom;
@@ -80,12 +93,15 @@ export class Overlay {
         label = document.createElement("div");
         label.className = "group-label";
         label.dataset.group = g.path;
-        label.innerHTML = '<span class="name"></span><span class="count"></span>';
+        label.innerHTML = '<span class="name"></span><span class="count"></span><button class="fold" data-canvas-control aria-label="Collapse folder"></button>';
+        (label.lastChild as HTMLElement).dataset.collapse = g.path;
         this.root.appendChild(label);
         this.labels.set(g, label);
       }
-      (label.firstChild as HTMLElement).textContent = g.label;
-      (label.lastChild as HTMLElement).textContent = g.total ? g.total.toLocaleString() : "Empty";
+      (label.children[0] as HTMLElement).textContent = g.label;
+      (label.children[1] as HTMLElement).textContent = g.total ? g.total.toLocaleString() : "Empty";
+      label.classList.toggle("collapsed", !!g.collapsed);
+      (label.lastChild as HTMLElement).setAttribute("aria-label", g.collapsed ? "Expand folder" : "Collapse folder");
       label.dataset.style = style;
       label.style.transform = `translate(${x}px, ${y}px)`;
       label.style.maxWidth = `${Math.max(0, Math.min(sw - inset * 2, room - inset))}px`;
@@ -125,6 +141,9 @@ export class Overlay {
     }
     for (const [it, tile] of this.tiles) if (!shown.has(it)) tile.hidden = true;
 
+    this.drawVGroups(extra.vgroups, sx, sy, zoom);
+    this.drawGuides(extra.guides, sx, sy, view);
+
     // Selection: an outline per item (up to a limit) and one frame with
     // handles around the whole selection (rotated with it for a single item).
     const sel = [...selection];
@@ -163,6 +182,59 @@ export class Overlay {
     f.style.transform = `translate(${x}px, ${y}px) rotate(${rot}deg)`;
     f.classList.toggle("handles", Math.min(w, h) > 24);
     f.classList.toggle("multi", sel.length > 1);
+    f.classList.toggle("locked", extra.locked || sel.some((it) => it.locked));
+  }
+
+  /** A dashed frame and a name tag around each virtual group's images. */
+  private drawVGroups(list: VGroupView[], sx: (x: number) => number, sy: (y: number) => number, zoom: number) {
+    const seen = new Set<string>();
+    for (const v of list) {
+      if (!v.members.length) continue;
+      const b = selectionBounds(v.members);
+      const pad = Math.min(VPAD / zoom, 40);
+      const w = (b.x1 - b.x0 + pad * 2) * zoom;
+      const h = (b.y1 - b.y0 + pad * 2) * zoom;
+      if (w < 24 || h < 24) continue;
+      seen.add(v.id);
+      let el = this.vgroupEls.get(v.id);
+      if (!el) {
+        el = document.createElement("div");
+        el.className = "vgroup";
+        el.innerHTML = '<span class="vgroup-label"></span>';
+        (el.firstChild as HTMLElement).dataset.vgroup = v.id;
+        this.root.insertBefore(el, this.root.firstChild);
+        this.vgroupEls.set(v.id, el);
+      }
+      (el.firstChild as HTMLElement).textContent = v.name;
+      el.style.width = `${w}px`;
+      el.style.height = `${h}px`;
+      el.style.transform = `translate(${sx(b.x0 - pad)}px, ${sy(b.y0 - pad)}px)`;
+      el.hidden = false;
+    }
+    for (const [id, el] of this.vgroupEls) {
+      if (seen.has(id)) continue;
+      if (!list.some((v) => v.id === id)) {
+        el.remove();
+        this.vgroupEls.delete(id);
+      } else el.hidden = true;
+    }
+  }
+
+  private drawGuides(g: { x: number[]; y: number[] }, sx: (x: number) => number, sy: (y: number) => number, view: { w: number; h: number }) {
+    const lines = [...g.x.map((x) => ({ v: true, at: sx(x) })), ...g.y.map((y) => ({ v: false, at: sy(y) }))];
+    lines.forEach((l, i) => {
+      let el = this.guideEls[i];
+      if (!el) {
+        el = document.createElement("div");
+        this.root.appendChild(el);
+        this.guideEls.push(el);
+      }
+      el.className = l.v ? "guide v" : "guide h";
+      el.style.transform = l.v ? `translateX(${l.at}px)` : `translateY(${l.at}px)`;
+      el.style[l.v ? "height" : "width"] = `${l.v ? view.h : view.w}px`;
+      el.hidden = false;
+    });
+    for (let i = lines.length; i < this.guideEls.length; i += 1) this.guideEls[i].hidden = true;
   }
 
   dispose() {

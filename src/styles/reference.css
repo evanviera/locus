@@ -1,0 +1,195 @@
+/* Reference tools: crop, color picker, compact reference mode, collecting. */
+
+/* Crop: the whole picture, dimmed outside the crop, with handles. */
+.crop-box {
+  position: absolute;
+  top: 0;
+  left: 0;
+  overflow: hidden;
+  transform-origin: 50% 50%;
+  pointer-events: none;
+}
+
+.crop-rect {
+  position: absolute;
+  border: 1px solid var(--ui-accent);
+  box-shadow: 0 0 0 100000px var(--ui-overlay);
+  cursor: move;
+  pointer-events: auto;
+}
+
+.crop-handle {
+  position: absolute;
+  width: 12px;
+  height: 12px;
+  background: var(--ui-accent);
+  border: 2px solid var(--ui-ink);
+  border-radius: var(--ui-radius-pill);
+}
+
+.crop-handle[data-crop="nw"] { top: -6px; left: -6px; cursor: nwse-resize; }
+.crop-handle[data-crop="ne"] { top: -6px; right: -6px; cursor: nesw-resize; }
+.crop-handle[data-crop="sw"] { bottom: -6px; left: -6px; cursor: nesw-resize; }
+.crop-handle[data-crop="se"] { right: -6px; bottom: -6px; cursor: nwse-resize; }
+.crop-handle[data-crop="n"] { top: -6px; left: calc(50% - 6px); cursor: ns-resize; }
+.crop-handle[data-crop="s"] { bottom: -6px; left: calc(50% - 6px); cursor: ns-resize; }
+.crop-handle[data-crop="w"] { top: calc(50% - 6px); left: -6px; cursor: ew-resize; }
+.crop-handle[data-crop="e"] { top: calc(50% - 6px); right: -6px; cursor: ew-resize; }
+
+.crop-hint,
+.picker-panel {
+  position: absolute;
+  bottom: var(--ui-space-5);
+  left: 50%;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-5);
+  padding: var(--ui-space-3) var(--ui-space-3) var(--ui-space-3) var(--ui-space-5);
+  color: var(--ui-text);
+  font-size: var(--ui-text-sm);
+  background: var(--ui-surface-raised);
+  border: 1px solid var(--ui-border-soft);
+  border-radius: var(--ui-radius-lg);
+  transform: translateX(-50%);
+}
+
+.crop-hint kbd,
+.picker-value .label {
+  color: var(--ui-text-faint);
+  font-family: var(--ui-font-mono);
+  font-size: var(--ui-text-xs);
+}
+
+/* Color picker */
+.canvas-host.picking,
+.canvas-host.picking * {
+  cursor: crosshair !important;
+}
+
+.picker-chip {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 7;
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-3);
+  padding: var(--ui-space-2) var(--ui-space-4) var(--ui-space-2) var(--ui-space-2);
+  color: var(--ui-text-strong);
+  font-family: var(--ui-font-mono);
+  font-size: var(--ui-text-xs);
+  background: var(--ui-surface-raised);
+  border: 1px solid var(--ui-border-soft);
+  border-radius: var(--ui-radius-sm);
+  pointer-events: none;
+}
+
+.picker-panel {
+  left: var(--ui-space-5);
+  transform: none;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--ui-space-3);
+  min-width: 240px;
+  padding: var(--ui-space-4);
+}
+
+.picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ui-space-5);
+  color: var(--ui-text-muted);
+}
+
+.picker-values {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--ui-space-2) var(--ui-space-4);
+  align-items: center;
+}
+
+.picker-values .swatch.big {
+  grid-row: span 3;
+  width: 44px;
+  height: 100%;
+  min-height: 72px;
+}
+
+.swatch {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border: 1px solid var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+}
+
+.picker-value {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ui-space-4);
+  padding: var(--ui-space-2) var(--ui-space-3);
+  color: var(--ui-text);
+  font: inherit;
+  font-family: var(--ui-font-mono);
+  font-size: var(--ui-text-sm);
+  text-align: left;
+  background: transparent;
+  border: 0;
+  border-radius: var(--ui-radius-sm);
+  cursor: pointer;
+}
+
+.picker-value:hover {
+  background: var(--ui-surface-hover);
+}
+
+.icon-btn.small {
+  width: 22px;
+  height: 22px;
+}
+
+/* Compact reference mode: no toolbar or sidebar; a strip on hover moves the window. */
+.app-shell.compact {
+  grid-template-rows: minmax(0, 1fr);
+}
+
+.compact-bar {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 8;
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  height: 28px;
+  padding: 0 var(--ui-space-3);
+  background: var(--ui-chrome);
+  opacity: 0;
+  transition: opacity 120ms ease;
+  cursor: grab;
+  --chrome-muted: var(--ui-text-muted);
+  --chrome-text: var(--ui-text-strong);
+  --chrome-hover: var(--ui-surface-hover);
+}
+
+.compact-bar:hover,
+.compact-bar:focus-within {
+  opacity: 1;
+}
+
+.compact-grip {
+  flex: 1;
+  align-self: stretch;
+}
+
+/* Something is being dragged in to collect: the canvas shows it can take it. */
+.canvas-host.collecting::after {
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--ui-accent-border);
+  content: "";
+  pointer-events: none;
+}

@@ -50,10 +50,16 @@ export default function App() {
     if (root) await open(root);
   }, [backend, open]);
 
-  // Browser build: open the generated board straight away.
+  // A new window can be asked to open a board (`?open=<folder>`); the browser
+  // build opens the generated board straight away.
+  const [startWith] = useState(() => new URLSearchParams(location.search).get("open"));
+  const [started, setStarted] = useState(false);
   useEffect(() => {
-    if (backend && !backend.native && !session) void open("/Volumes/Studio/Pre-production");
-  }, [backend, session, open]);
+    if (!backend || session || started) return;
+    const root = startWith ?? (backend.native ? null : "/Volumes/Studio/Pre-production");
+    setStarted(true);
+    if (root) void open(root);
+  }, [backend, session, open, startWith, started]);
 
   // File > Open Folder works with or without a board open; View > Theme steps
   // through the themes (the toolbar has the full list).
@@ -61,6 +67,7 @@ export default function App() {
     if (!backend) return;
     return backend.on("menu", (cmd) => {
       if (cmd === "open") void pick();
+      if (cmd === "new-window") void backend.newWindow();
       if (cmd === "theme") setTheme((t) => THEMES[(THEMES.indexOf(t) + 1) % THEMES.length]);
     });
   }, [backend, pick]);

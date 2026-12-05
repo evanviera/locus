@@ -1,5 +1,6 @@
-import type { GroupMode, GroupRec, ImageEntry, ItemRec, MergedLayout, ScanResult } from "../types";
+import type { Crop, GroupMode, GroupRec, ImageEntry, InstanceRec, ItemRec, MergedLayout, ScanResult } from "../types";
 import { justify, skyline } from "./pack.js";
+import { cropRatio, validCrop } from "./crop.js";
 
 // The board model: one free-floating group per folder that holds files, all on
 // one infinite canvas. Folders without files of their own are skipped (their
@@ -27,11 +28,25 @@ export const ITEM_SORTS = ["name", "date", "size", "type", "shape"] as const;
 export type ItemSort = (typeof ITEM_SORTS)[number];
 
 export interface ItemNode {
+  /** Unique on the board: the file's path for its own record, the instance
+   *  id for an extra instance. Maps, selection and snapshots use this. */
+  key: string;
+  /** Path of the source file (shared by every instance of it). */
   path: string;
+  /** Set on extra instances: the id their record is stored under. */
+  inst?: string;
   img: ImageEntry;
   kind: "image" | "file";
   group: GroupNode;
+  /** Shape of what is shown (the crop, if any). */
   aspect: number;
+  /** Shape of the whole image. */
+  base: number;
+  crop: Crop | null;
+  gray: boolean;
+  source?: string;
+  opacity: number;
+  locked: boolean;
   /** Position relative to the group origin (top-left of the image) and width. */
   x: number;
   y: number;
@@ -92,12 +107,20 @@ export interface GroupNode {
   pad: number;
   gap: number;
   sort: ItemSort;
+  /** Folded to its name (personal): its images aren't drawn. */
+  collapsed?: boolean;
 }
+
+/** Height of a collapsed folder: its name strip and a thin frame. */
+export const COLLAPSED_H = LABEL + 28;
 
 export interface Board {
   rootName: string;
   groups: Map<string, GroupNode>;
+  /** Every canvas object by `key`. */
   items: Map<string, ItemNode>;
+  /** Extra instances by source path. */
+  instances: Map<string, ItemNode[]>;
   /** Groups in folder order, then items in paint order. */
   drawGroups: GroupNode[];
   drawItems: ItemNode[];
@@ -107,6 +130,76 @@ export interface Board {
 const parentOf = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
 
 export const isFile = (it: ItemNode) => it.kind === "file";
+export const isInstance = (it: ItemNode) => !!it.inst;
+
+/** Every canvas object showing this file: its own item, then its instances. */
+export function nodesOf(board: Board, path: string): ItemNode[] {
+  const own = board.items.get(path);
+  return [...(own ? [own] : []), ...(board.instances.get(path) ?? [])];
+}
+
+/** The file's own item for a canvas object (itself unless it is an instance). */
+export const sourceOf = (board: Board, it: ItemNode): ItemNode => (it.inst ? board.items.get(it.path) ?? it : it);
+
+/** Distinct source files behind some canvas objects (for disk operations). */
+export function sourcesOf(board: Board, items: ItemNode[]): ItemNode[] {
+  return [...new Set(items.map((it) => sourceOf(board, it)))];
+}
+
+/** A canvas object for one file, from its stored record (if any). */
+export function makeNode(img: ImageEntry, g: GroupNode, rec: ItemRec | undefined, key: string, learned = 0): ItemNode {
+  const kind = img.kind === "file" ? "file" : "image";
+  let base = FILE_ASPECT;
+  if (kind === "image") {
+    const iw = img.width || rec?.iw || learned || 1;
+    const ih = img.height || rec?.ih || 1;
+    base = iw / ih;
+  }
+  const crop = kind === "image" ? validCrop(rec?.crop) : null;
+  const aspect = base * cropRatio(crop);
+  const placed = rec && rec.x !== undefined && rec.y !== undefined && !rec.moved;
+  return {
+    key, path: img.path, img, kind, group: g, aspect, base, crop,
+    gray: kind === "image" && !!rec?.gray, source: rec?.source,
+    opacity: typeof rec?.opacity === "number" ? Math.min(1, Math.max(0.1, rec.opacity)) : 1,
+    locked: !!rec?.locked,
+    x: placed ? rec!.x! : 0,
+    y: placed ? rec!.y! : 0,
+    w: rec?.w ?? ROW_H * aspect,
+    rot: rec?.rot ?? 0, fx: rec?.fx ?? false, fy: rec?.fy ?? false, z: rec?.z ?? 0,
+    unplaced: !placed,
+    wx: 0, wy: 0, ww: 0, wh: 0, minX: 0, minY: 0, maxX: 0, maxY: 0,
+    isNew: false,
+    order: 0
+  };
+}
+
+/** Add an extra instance to the board (from its record). */
+export function addInstance(board: Board, id: string, rec: InstanceRec): ItemNode | null {
+  const own = rec.src ? board.items.get(rec.src) : undefined;
+  if (!own || own.kind !== "image") return null;
+  const node = makeNode(own.img, own.group, rec, id);
+  node.inst = id;
+  node.base = own.base;
+  node.aspect = own.base * cropRatio(node.crop);
+  if (rec.w === undefined) node.w = ROW_H * node.aspect;
+  own.group.items.push(node);
+  board.items.set(id, node);
+  const list = board.instances.get(own.path) ?? [];
+  list.push(node);
+  board.instances.set(own.path, list);
+  return node;
+}
+
+/** Take an extra instance off the board. */
+export function removeInstance(board: Board, node: ItemNode) {
+  if (!node.inst) return;
+  board.items.delete(node.key);
+  node.group.items = node.group.items.filter((x) => x !== node);
+  const list = (board.instances.get(node.path) ?? []).filter((x) => x !== node);
+  if (list.length) board.instances.set(node.path, list);
+  else board.instances.delete(node.path);
+}
 
 /** `prev` is the board being replaced (after a rescan): image shapes learned
  *  from downloads and the widths of auto groups carry over, so nothing jumps.
@@ -116,7 +209,8 @@ export function buildBoard(
   layout: MergedLayout,
   seen: Set<string> | null,
   prev?: Board,
-  keepEmpty: Set<string> = new Set()
+  keepEmpty: Set<string> = new Set(),
+  collapsed: Set<string> = new Set()
 ): Board {
   const rootName = scan.folders.find((f) => f.path === "")?.name || scan.root.split(/[\\/]/).pop() || "Board";
   const known = new Set(scan.folders.map((f) => f.path));
@@ -140,31 +234,20 @@ export function buildBoard(
   let maxZ = 0;
   for (const img of scan.images) {
     const g = ensure(img.folder ?? parentOf(img.path));
-    const kind = img.kind === "file" ? "file" : "image";
-    const rec: ItemRec | undefined = layout.items[img.path];
     const before = prev?.items.get(img.path);
-    let aspect = FILE_ASPECT;
-    if (kind === "image") {
-      const learned = !img.width && before && before.aspect !== 1 ? before.aspect : 0;
-      const iw = img.width || rec?.iw || learned || 1;
-      const ih = img.height || rec?.ih || 1;
-      aspect = iw / ih;
-    }
-    const placed = rec && rec.x !== undefined && rec.y !== undefined && !rec.moved;
-    const item: ItemNode = {
-      path: img.path, img, kind, group: g, aspect,
-      x: placed ? rec!.x! : 0,
-      y: placed ? rec!.y! : 0,
-      w: rec?.w ?? ROW_H * aspect,
-      rot: rec?.rot ?? 0, fx: rec?.fx ?? false, fy: rec?.fy ?? false, z: rec?.z ?? 0,
-      unplaced: !placed,
-      wx: 0, wy: 0, ww: 0, wh: 0, minX: 0, minY: 0, maxX: 0, maxY: 0,
-      isNew: seen !== null && !seen.has(img.path),
-      order: 0
-    };
+    // A shape learned from a download carries over a rescan.
+    const learned = !img.width && before && before.base !== 1 ? before.base : 0;
+    const item = makeNode(img, g, layout.items[img.path], img.path, learned);
+    item.isNew = seen !== null && !seen.has(img.path);
     maxZ = Math.max(maxZ, item.z);
     g.items.push(item);
     items.set(img.path, item);
+  }
+  const board: Board = { rootName, groups, items, instances: new Map(), drawGroups: [], drawItems: [], maxZ };
+  for (const [id, rec] of Object.entries(layout.instances ?? {})) {
+    if (rec.gone) continue;
+    const node = addInstance(board, id, rec);
+    if (node) maxZ = Math.max(maxZ, node.z);
   }
 
   for (const [path, rec] of Object.entries(layout.groups)) {
@@ -192,8 +275,11 @@ export function buildBoard(
   order.forEach((g, i) => {
     g.index = i;
     g.total = g.items.length;
+    g.collapsed = collapsed.has(g.path) && g.items.length > 0;
   });
-  const board: Board = { rootName, groups: new Map(order.map((g) => [g.path, g])), items, drawGroups: order, drawItems: [], maxZ };
+  board.groups = new Map(order.map((g) => [g.path, g]));
+  board.drawGroups = order;
+  board.maxZ = maxZ;
   layoutBoard(board);
   return board;
 }
@@ -349,7 +435,8 @@ export function layoutBoard(board: Board) {
   const all: ItemNode[] = [];
   for (const g of board.drawGroups) {
     placeGroupWorld(g);
-    for (const it of g.items) all.push(it);
+    if (g.collapsed) g.h = COLLAPSED_H;
+    else for (const it of g.items) all.push(it);
   }
   // Stable: equal z keeps folder order.
   all.sort((a, b) => a.z - b.z);
@@ -362,6 +449,7 @@ export function layoutBoard(board: Board) {
 export function layoutGroup(g: GroupNode) {
   frameGroup(g);
   placeGroupWorld(g);
+  if (g.collapsed) g.h = COLLAPSED_H;
 }
 
 /** Give every group a stored place, so nothing moves on its own once the
@@ -386,12 +474,23 @@ export function groupRec(g: GroupNode): GroupRec {
 }
 
 export function itemRec(it: ItemNode): ItemRec {
-  return {
+  const rec: ItemRec = {
     x: round(it.x), y: round(it.y), w: round(it.w),
     rot: round(it.rot), fx: it.fx, fy: it.fy, z: it.z,
     name: it.img.name, size: it.img.size, fileId: it.img.fileId,
     iw: it.img.width || undefined, ih: it.img.height || undefined
   };
+  if (it.crop) rec.crop = it.crop.map((v) => Math.round(v * 1e5) / 1e5) as Crop;
+  if (it.gray) rec.gray = true;
+  if (it.source) rec.source = it.source;
+  if (it.opacity < 1) rec.opacity = Math.round(it.opacity * 100) / 100;
+  if (it.locked) rec.locked = true;
+  return rec;
+}
+
+/** The stored record of an extra instance. */
+export function instanceRec(it: ItemNode): InstanceRec {
+  return { ...itemRec(it), src: it.path };
 }
 
 const round = (n: number) => Math.round(n * 10) / 10;

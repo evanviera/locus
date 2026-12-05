@@ -36,7 +36,7 @@ export function Viewer({ item, source, onStep, onClose }: Props) {
   return (
     <div className="viewer" role="dialog" aria-label={img.name} onClick={onClose}>
       {src && <img
-        key={item.path}
+        key={item.key}
         src={src}
         alt={img.name}
         className={loaded ? "loaded" : ""}

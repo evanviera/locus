@@ -175,7 +175,7 @@ describe("rescans while images download", () => {
     const c = first.items.get("c/img 0.jpg")!;
     expect(c.aspect).toBe(1);
     // A download teaches the board the real shape; groups keep their width.
-    for (const it of first.groups.get("c")!.items) it.aspect = 16 / 9;
+    for (const it of first.groups.get("c")!.items) it.aspect = it.base = 16 / 9;
     for (const g of first.groups.values()) if (!g.hasRec) g.keepW = g.w;
     layoutBoard(first);
     const widths = new Map([...first.groups.values()].map((g) => [g.path, g.w]));

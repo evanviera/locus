@@ -38,7 +38,8 @@ fn classify(root: &Path, path: &Path, own_layout: &Path) -> Option<Kind> {
     Some(Kind::Files)
 }
 
-pub fn start(app: AppHandle, root: PathBuf, own_layout: PathBuf) -> notify::Result<BoardWatcher> {
+/// Watch a board folder for one window (events go to that window only).
+pub fn start(app: AppHandle, label: String, root: PathBuf, own_layout: PathBuf) -> notify::Result<BoardWatcher> {
     let (tx, rx) = mpsc::channel::<Kind>();
     let r = root.clone();
     let mut watcher = recommended_watcher(move |res: notify::Result<Event>| {
@@ -70,9 +71,9 @@ pub fn start(app: AppHandle, root: PathBuf, own_layout: PathBuf) -> notify::Resu
                 }
             }
             if files {
-                let _ = app.emit("board:files-changed", ());
+                let _ = app.emit_to(label.as_str(), "board:files-changed", ());
             } else if layout {
-                let _ = app.emit("board:layout-changed", ());
+                let _ = app.emit_to(label.as_str(), "board:layout-changed", ());
             }
         }
     });

@@ -1,4 +1,5 @@
-import { type Board, type ItemNode, layoutBoard } from "../lib/board.js";
+import { type Board, type ItemNode, layoutBoard, nodesOf } from "../lib/board.js";
+import { cropRatio } from "../lib/crop.js";
 
 /** Learning image shapes as files arrive. A file that was online-only at scan
  *  time (or whose header the scan couldn't read) gets its real shape once a
@@ -28,9 +29,13 @@ export class SizeLearner {
       return; // the scan already knew; a thumbnail's rounding is no better
     }
     const aspect = w / h;
-    if (Math.abs(aspect - it.aspect) / it.aspect < 0.01) return;
-    it.aspect = aspect;
-    this.resized.add(it);
+    if (Math.abs(aspect - it.base) / it.base < 0.01) return;
+    // Every instance of the file takes the new shape (keeping its crop).
+    for (const node of nodesOf(this.board()!, path)) {
+      node.base = aspect;
+      node.aspect = aspect * cropRatio(node.crop);
+      this.resized.add(node);
+    }
     if (!this.timer) this.timer = window.setTimeout(() => this.apply(), 400);
   }
 
@@ -42,7 +47,7 @@ export class SizeLearner {
       this.timer = window.setTimeout(() => this.apply(), 500);
       return;
     }
-    const items = [...this.resized].filter((it) => board.items.get(it.path) === it);
+    const items = [...this.resized].filter((it) => board.items.get(it.key) === it);
     this.resized.clear();
     // Groups keep their width; only the rows inside them reflow.
     for (const g of board.groups.values()) if (!g.hasRec) g.keepW = g.w;

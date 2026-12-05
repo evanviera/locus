@@ -13,24 +13,35 @@ export interface Backend {
   moveImage(from: string, toFolder: string, copy: boolean): Promise<string>;
   /** Rename a file or folder in place; returns its new path. */
   renamePath(path: string, name: string): Promise<string>;
-  importFiles(sources: string[], toFolder: string): Promise<string[]>;
+  /** Save bytes (pasted or dropped in) as a new file; returns its path. */
+  importBytes(toFolder: string, name: string, bytes: Uint8Array): Promise<string>;
+  /** Download an image from the web into a folder; returns its path. */
+  importUrl(url: string, toFolder: string, name?: string): Promise<string>;
+  /** Undo an import: remove the file it made, if it is unchanged. */
+  discardImport(path: string, size: number): Promise<void>;
   createFolder(parent: string, name: string): Promise<string>;
   reveal(path: string): Promise<void>;
   openFile(path: string): Promise<void>;
   /** A thumbnail; reading an online-only file makes the sync app download it. */
   loadThumb(path: string, tier: Tier): Promise<LoadedThumb>;
   thumbUrl(path: string, tier: Tier): string;
+  /** Ask where to save an exported PNG and write it; the saved path, or null if cancelled. */
+  saveExport(name: string, bytes: Uint8Array): Promise<string | null>;
+  /** Start dragging files (full paths) out to another app. False where that isn't possible. */
+  dragOut(paths: string[], icon: string): Promise<boolean>;
+  /** Open another window (on a board folder, or the start screen). */
+  newWindow(root?: string): Promise<void>;
   on(event: "files-changed" | "layout-changed" | "menu", handler: (payload: string) => void): () => void;
-  /** Files dragged in from Finder/Explorer and dropped on the window, with
-   *  the drop point in CSS pixels of the window. */
-  onDrop(handler: (paths: string[], at: { x: number; y: number }) => void): () => void;
 }
 
 const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 async function tauriBackend(): Promise<Backend> {
   const { invoke, convertFileSrc } = await import("@tauri-apps/api/core");
-  const { listen } = await import("@tauri-apps/api/event");
+  // Events are for this window only: each window has its own board.
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  const win = getCurrentWebviewWindow();
+  const listen = win.listen.bind(win);
   const url = (path: string, tier: Tier) => convertFileSrc(`${tier}/${path}`, "thumb");
   return {
     native: true,
@@ -41,34 +52,26 @@ async function tauriBackend(): Promise<Backend> {
     compactLayout: () => invoke("compact_layout"),
     moveImage: (from, toFolder, copy) => invoke("move_image", { from, toFolder, copy }),
     renamePath: (path, name) => invoke("rename_path", { path, name }),
-    importFiles: (sources, toFolder) => invoke("import_files", { sources, toFolder }),
+    importBytes: (toFolder, name, bytes) =>
+      invoke("import_bytes", bytes, { headers: { "x-folder": encodeURIComponent(toFolder), "x-name": encodeURIComponent(name) } }),
+    importUrl: (url, toFolder, name) => invoke("import_url", { url, toFolder, name: name ?? null }),
+    discardImport: (path, size) => invoke("discard_import", { path, size }),
     createFolder: (parent, name) => invoke("create_folder", { parent, name }),
     reveal: (path) => invoke("reveal", { path }),
     openFile: (path) => invoke("open_file", { path }),
     thumbUrl: url,
+    saveExport: (name, bytes) => invoke("save_export", bytes, { headers: { "x-name": encodeURIComponent(name) } }),
+    async dragOut(paths, icon) {
+      const { startDrag } = await import("@crabnebula/tauri-plugin-drag");
+      await startDrag({ item: paths, icon, mode: "copy" });
+      return true;
+    },
+    newWindow: (root) => invoke("new_window", { root: root ?? null }),
     async loadThumb(path, tier) {
       const res = await fetch(url(path, tier));
       if (!res.ok) throw new Error(`thumb ${res.status}`);
       const m = /^(\d+)x(\d+)$/.exec(res.headers.get("X-Image-Size") ?? "");
       return { blob: await res.blob(), size: m ? [Number(m[1]), Number(m[2])] : undefined };
-    },
-    onDrop(handler) {
-      let stop: (() => void) | null = null;
-      let cancelled = false;
-      void import("@tauri-apps/api/webview").then(({ getCurrentWebview }) =>
-        getCurrentWebview().onDragDropEvent((e) => {
-          if (e.payload.type !== "drop" || !e.payload.paths.length) return;
-          const dpr = window.devicePixelRatio || 1;
-          handler(e.payload.paths, { x: e.payload.position.x / dpr, y: e.payload.position.y / dpr });
-        })
-      ).then((un) => {
-        if (cancelled) un();
-        else stop = un;
-      });
-      return () => {
-        cancelled = true;
-        stop?.();
-      };
     },
     on(event, handler) {
       const name = event === "menu" ? "menu" : `board:${event}`;

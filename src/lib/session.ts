@@ -1,13 +1,15 @@
 import type { Backend } from "../ipc";
-import type { BoardPayload, GroupRec, ItemRec, LayoutDoc, Stamped } from "../types";
-import { type Board, type GroupNode, type ItemNode, GAP, ROW_H, buildBoard, freeze, groupRec, itemRec, layoutBoard, pinAll } from "./board.js";
+import type { BoardPayload, GroupRec, InstanceRec, ItemRec, LayoutDoc, ObjectRec, Stamped } from "../types";
+import { BoardObjects } from "./objects.js";
+import { type Board, type GroupNode, type ItemNode, GAP, buildBoard, freeze, groupRec, instanceRec, itemRec, layoutBoard, pinAll, sourcesOf } from "./board.js";
 import type { Change, Snapshot } from "../canvas/scene";
 import { applySnapshot } from "../canvas/scene.js";
+import { viewPrefs } from "./prefs.js";
 
 // One open board: the model, this computer's own layout document (the only
 // layout file it ever writes), saving, undo/redo and moving files on disk.
 
-interface UndoEntry {
+export interface UndoEntry {
   label: string;
   /** Return false when the person cancelled, so the step stays where it was. */
   undo(): Promise<void | boolean> | void | boolean;
@@ -30,20 +32,27 @@ export class Session {
   private keepEmpty = new Set<string>();
   /** Paths this computer just created by moving, copying or renaming: not
    *  "new" to the person who did it, so they get no unread dot. */
-  private expected = new Set<string>();
+  expected = new Set<string>();
   private reloading: Promise<void> | null = null;
   private reloadAgain = false;
+  /** Notes, virtual groups and saved views. */
+  readonly objects: BoardObjects;
+  /** Folders folded to their name on this computer (personal). */
+  readonly collapsed: Set<string>;
   onBoard: (board: Board, keepCamera: boolean) => void = () => {};
   onNotice: (text: string, undo?: () => void) => void = () => {};
   /** Ask the person before anything changes on disk. Resolves to null on cancel. */
   ask: (q: { title: string; body?: string; confirm: string; input?: string; select?: number }) => Promise<string | null> = async () => "yes";
 
-  constructor(private backend: Backend, readonly root: string, payload: BoardPayload) {
+  constructor(readonly backend: Backend, readonly root: string, payload: BoardPayload) {
     this.own = payload.own;
     this.clock = Math.max(payload.layout.clock, payload.own.clock);
     this.people = payload.layout.people;
     this.missing = Object.keys(payload.layout.missing).length;
-    this.board = buildBoard(payload.scan, payload.layout, this.readSeen(), undefined, this.keepEmpty);
+    this.collapsed = viewPrefs.collapsed(root);
+    this.board = buildBoard(payload.scan, payload.layout, this.readSeen(), undefined, this.keepEmpty, this.collapsed);
+    this.objects = new BoardObjects(() => this.own, (r) => this.stamp(r), () => this.scheduleSave());
+    this.objects.load(payload.layout.objects);
     this.markSeen();
     this.persistUnplaced();
   }
@@ -60,7 +69,7 @@ export class Session {
   /** Remember what this computer has seen, so the next open can mark new files. */
   private markSeen() {
     try {
-      localStorage.setItem(SEEN_KEY(this.root), JSON.stringify([...this.board.items.keys()]));
+      localStorage.setItem(SEEN_KEY(this.root), JSON.stringify([...this.board.items.values()].filter((it) => !it.inst).map((it) => it.path)));
     } catch {
       /* storage full or blocked: new-file dots just won't show */
     }
@@ -68,7 +77,7 @@ export class Session {
 
   /** Images placed for the first time in free groups, and groups given a
    *  place on the canvas, get records so teammates see the same board. */
-  private persistUnplaced() {
+  persistUnplaced() {
     const items = [...this.board.items.values()].filter((it) => it.autoPlaced);
     const groups = [...this.board.groups.values()].filter((g) => g.autoPlaced);
     for (const it of items) it.autoPlaced = false;
@@ -78,19 +87,44 @@ export class Session {
 
   // ---------- saving ----------
 
-  private stamp<T>(rec: T): Stamped<T> {
+  stamp<T>(rec: T): Stamped<T> {
     this.clock += 1;
     return { ...rec, t: this.clock, by: this.own.device };
   }
 
   write(items: Iterable<ItemNode>, groups: Iterable<GroupNode>) {
-    for (const it of items) this.own.items[it.path] = this.stamp<ItemRec>(itemRec(it));
+    for (const it of items) {
+      if (it.inst) this.instances()[it.inst] = this.stamp<InstanceRec>(instanceRec(it));
+      else this.own.items[it.path] = this.stamp<ItemRec>(itemRec(it));
+    }
     for (const g of groups) this.own.groups[g.path] = this.stamp<GroupRec>(groupRec(g));
     this.scheduleSave();
   }
 
   private tombstone(path: string) {
     this.own.items[path] = this.stamp<ItemRec>({ gone: true });
+  }
+
+  /** This computer's instance records (created on first use). */
+  instances(): Record<string, Stamped<InstanceRec>> {
+    this.own.instances ??= {};
+    return this.own.instances;
+  }
+
+  /** Take an instance off the board for good (its file stays). */
+  forgetInstance(id: string) {
+    this.instances()[id] = this.stamp<InstanceRec>({ gone: true });
+    this.scheduleSave();
+  }
+
+  /** Point the instances of a file at its new path after a move or rename.
+   *  `moved`: it went to another folder, so they get a fresh place there. */
+  private retarget(from: string, to: string, moved: boolean) {
+    for (const node of this.board.instances.get(from) ?? []) {
+      const rec: InstanceRec = { ...instanceRec(node), src: to, name: to.split("/").pop() };
+      if (moved) Object.assign(rec, { moved: true, x: undefined, y: undefined });
+      this.instances()[node.inst!] = this.stamp<InstanceRec>(rec);
+    }
   }
 
   private scheduleSave() {
@@ -108,6 +142,34 @@ export class Session {
     }
   }
 
+  /** Fold folders to their names, or open them again (this computer only). */
+  setCollapsed(paths: string[], on: boolean) {
+    for (const p of paths) {
+      const g = this.board.groups.get(p);
+      if (!g || !g.items.length) continue;
+      if (on) this.collapsed.add(p);
+      else this.collapsed.delete(p);
+      g.collapsed = on;
+    }
+    viewPrefs.setCollapsed(this.root, this.collapsed);
+    layoutBoard(this.board);
+    this.onBoard(this.board, true);
+  }
+
+  /** Add, change or remove (null) notes, virtual groups or saved views, as one undoable step. */
+  setObjects(changes: [string, ObjectRec | null][], label = "Edit") {
+    if (!changes.length) return;
+    const before = changes.map(([id]) => [id, this.objects.get(id) ?? null] as [string, ObjectRec | null]);
+    const apply = (list: [string, ObjectRec | null][]) => {
+      for (const [id, r] of list) {
+        if (r) this.objects.set(id, r);
+        else if (this.objects.get(id)) this.objects.remove(id);
+      }
+    };
+    apply(changes);
+    this.push({ label, undo: () => apply(before), redo: () => apply(changes) });
+  }
+
   // ---------- edits and undo ----------
 
   edit(change: Change, label = "Edit") {
@@ -121,7 +183,7 @@ export class Session {
     this.push({ label, undo: () => persist(change.before), redo: () => persist(change.after) });
   }
 
-  private push(entry: UndoEntry) {
+  push(entry: UndoEntry) {
     this.undoStack.push(entry);
     if (this.undoStack.length > 200) this.undoStack.shift();
     this.redoStack = [];
@@ -147,7 +209,9 @@ export class Session {
    *  rotation and flip carry over; they land where they were dropped.
    *  Returns false if nothing moved (cancelled or failed). A redo passes
    *  `record: false` because its undo entry already exists. */
-  async moveFiles(items: ItemNode[], to: GroupNode, copy: boolean, dropAt: { x: number; y: number }, record = true, confirmed = false): Promise<boolean> {
+  async moveFiles(picked: ItemNode[], to: GroupNode, copy: boolean, dropAt: { x: number; y: number }, record = true, confirmed = false): Promise<boolean> {
+    // Disk operations act on files: an instance stands for its file.
+    const items = sourcesOf(this.board, picked);
     if (!items.length) return false;
     const what = items.length === 1 ? `“${items[0].img.name}”` : `${items.length.toLocaleString()} files`;
     const where = to.name || "the board folder";
@@ -182,10 +246,13 @@ export class Session {
     this.persistUnplaced();
     if (freeze(to)) {
       this.write([], [to]);
-      for (const it of to.items) this.own.items[it.path] = this.stamp<ItemRec>(itemRec(it));
+      this.write(to.items, []);
     }
     for (const d of done) {
-      if (!copy) this.tombstone(d.from);
+      if (!copy) {
+        this.tombstone(d.from);
+        this.retarget(d.from, d.to, true);
+      }
       this.own.items[d.to] = this.stamp<ItemRec>(d.rec);
     }
     await this.flush();
@@ -206,6 +273,7 @@ export class Session {
           const back = await this.backend.moveImage(d.to, d.fromFolder, false);
           this.expected.add(back);
           this.tombstone(d.to);
+          this.retarget(d.to, back, true);
           this.own.items[back] = this.stamp<ItemRec>({ ...d.rec, moved: true, x: undefined, y: undefined });
         } catch (e) {
           this.onNotice(`Couldn't move ${d.to} back. ${String(e)}`);
@@ -225,51 +293,6 @@ export class Session {
     if (record) this.push({ label: verb, undo, redo });
     this.onNotice(summary, () => void this.undo());
     return true;
-  }
-
-  /** Files dropped in from outside: copied into the folder they were dropped
-   *  on (the board folder on empty canvas), laid out in a row from the drop
-   *  point. Asks first; the originals are left where they were. */
-  async importDropped(sources: string[], to: { path: string; name: string }, at: { x: number; y: number }) {
-    const n = sources.length;
-    const where = to.name || "the board folder";
-    const sure = await this.ask({
-      title: `Copy ${n === 1 ? `“${sources[0].split(/[\\/]/).pop()}”` : `${n.toLocaleString()} files`} into “${where}”?`,
-      body: `This makes ${n === 1 ? "a copy of the file" : "copies of the files"} in ${to.path || "the board folder"} on disk. The originals stay where they are.`,
-      confirm: "Copy"
-    });
-    if (!sure) return;
-    let added: string[];
-    try {
-      added = await this.backend.importFiles(sources, to.path);
-    } catch (e) {
-      this.onNotice(`Couldn't copy the files. ${String(e)}`);
-      return;
-    }
-    if (!added.length) {
-      this.onNotice("Nothing was copied: folders and hidden files are skipped.");
-      return;
-    }
-    const g = this.board.groups.get(to.path);
-    pinAll(this.board);
-    this.persistUnplaced();
-    if (g) {
-      if (freeze(g)) {
-        this.write([], [g]);
-        for (const it of g.items) this.own.items[it.path] = this.stamp<ItemRec>(itemRec(it));
-      }
-      let x = at.x - g.x - ROW_H / 2;
-      for (const p of added) {
-        this.expected.add(p);
-        this.own.items[p] = this.stamp<ItemRec>({ x, y: at.y - g.y - ROW_H / 2, w: ROW_H, name: p.split("/").pop() });
-        x += ROW_H + GAP;
-      }
-    } else {
-      for (const p of added) this.expected.add(p);
-    }
-    await this.flush();
-    await this.reload(true);
-    this.onNotice(`Copied ${added.length === 1 ? added[0].split("/").pop() : `${added.length} files`} into ${where}.`);
   }
 
   async createFolder(parent: { path: string }, name: string): Promise<string | null> {
@@ -374,7 +397,8 @@ export class Session {
     this.persistUnplaced();
     for (const it of this.board.items.values()) {
       const next = swap(it.path);
-      if (!next) continue;
+      if (!next || it.inst) continue;
+      this.retarget(it.path, next, false);
       this.tombstone(it.path);
       this.expected.add(next);
       this.own.items[next] = this.stamp<ItemRec>({ ...itemRec(it), name: next.split("/").pop() });
@@ -428,12 +452,20 @@ export class Session {
     this.clock = Math.max(this.clock, payload.layout.clock);
     this.people = payload.layout.people;
     this.missing = Object.keys(payload.layout.missing).length;
-    // Keep this device's unsaved view of its own document.
-    this.own = { ...payload.own, items: { ...payload.own.items, ...this.own.items }, groups: { ...payload.own.groups, ...this.own.groups } };
+    // Keep this device's unsaved edits, and take newer ones another window
+    // of this computer saved to the same file.
+    this.own = {
+      ...payload.own,
+      items: newest(payload.own.items, this.own.items),
+      groups: newest(payload.own.groups, this.own.groups),
+      instances: newest(payload.own.instances ?? {}, this.own.instances ?? {}),
+      objects: newest(payload.own.objects ?? {}, this.own.objects ?? {})
+    };
+    this.objects.load(payload.layout.objects);
     const seen = new Set([...this.board.items.keys(), ...this.expected]);
     this.expected.clear();
     const prev = this.board;
-    this.board = buildBoard(payload.scan, payload.layout, seen, prev, this.keepEmpty);
+    this.board = buildBoard(payload.scan, payload.layout, seen, prev, this.keepEmpty, this.collapsed);
     // New-file dots that were showing stay until the board is reopened.
     for (const it of this.board.items.values()) if (prev.items.get(it.path)?.isNew) it.isNew = true;
     layoutBoard(this.board);
@@ -441,4 +473,14 @@ export class Session {
     this.persistUnplaced();
     this.onBoard(this.board, keepCamera);
   }
+}
+
+/** Per key, the record with the later stamp (ties: the larger device id). */
+function newest<T extends { t: number; by: string }>(a: Record<string, T>, b: Record<string, T>): Record<string, T> {
+  const out = { ...a };
+  for (const [k, r] of Object.entries(b)) {
+    const cur = out[k];
+    if (!cur || r.t > cur.t || (r.t === cur.t && r.by >= cur.by)) out[k] = r;
+  }
+  return out;
 }

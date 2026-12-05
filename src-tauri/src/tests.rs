@@ -23,6 +23,8 @@ fn doc(device: &str, items: Vec<(&str, Rec)>) -> LayoutDoc {
         clock: items.iter().map(|(_, r)| r.t).max().unwrap_or(0),
         items: items.into_iter().map(|(k, r)| (k.to_string(), r)).collect(),
         groups: BTreeMap::new(),
+        instances: BTreeMap::new(),
+        objects: BTreeMap::new(),
     }
 }
 
@@ -53,22 +55,22 @@ fn scan_lists_folders_and_reads_sizes_from_headers() {
 fn merge_keeps_the_newest_edit_per_image() {
     let a = doc("aaa", vec![("x.jpg", rec(5, "aaa", json!({"x": 1}))), ("y.jpg", rec(2, "aaa", json!({"x": 1})))]);
     let b = doc("bbb", vec![("x.jpg", rec(4, "bbb", json!({"x": 2}))), ("y.jpg", rec(3, "bbb", json!({"x": 2})))]);
-    let (clock, items, _, people) = layout_store::merge(vec![a.clone(), b.clone()]);
-    assert_eq!(clock, 5);
-    assert_eq!(people, 2);
-    assert_eq!(items["x.jpg"].data["x"], 1);
-    assert_eq!(items["y.jpg"].data["x"], 2);
+    let m = layout_store::merge(vec![a.clone(), b.clone()]);
+    assert_eq!(m.clock, 5);
+    assert_eq!(m.people, 2);
+    assert_eq!(m.items["x.jpg"].data["x"], 1);
+    assert_eq!(m.items["y.jpg"].data["x"], 2);
     // Order of reading never changes the result.
-    let (_, again, _, _) = layout_store::merge(vec![b, a]);
-    assert_eq!(items, again);
+    let again = layout_store::merge(vec![b, a]);
+    assert_eq!(m.items, again.items);
 }
 
 #[test]
 fn equal_clocks_break_ties_by_device() {
     let a = doc("aaa", vec![("x.jpg", rec(7, "aaa", json!({"x": 1})))]);
     let b = doc("bbb", vec![("x.jpg", rec(7, "bbb", json!({"x": 2})))]);
-    let (_, items, _, _) = layout_store::merge(vec![b.clone(), a.clone()]);
-    let (_, again, _, _) = layout_store::merge(vec![a, b]);
+    let items = layout_store::merge(vec![b.clone(), a.clone()]).items;
+    let again = layout_store::merge(vec![a, b]).items;
     assert_eq!(items["x.jpg"].by, "bbb");
     assert_eq!(items, again);
 }
@@ -110,6 +112,56 @@ fn moved_files_keep_their_layout() {
     assert_eq!(moved.data["moved"], true);
     assert!(merged.missing.is_empty());
     assert_eq!(merged.moved[0].from, "old/hero.jpg");
+}
+
+#[test]
+fn instances_merge_and_follow_their_file_when_it_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    write_jpg(&dir.path().join("old/hero.jpg"), 30, 10);
+    let img = scan::scan(dir.path(), &scan::DimCache::default()).images[0].clone();
+    let ident = json!({"src": "old/hero.jpg", "fileId": img.file_id, "name": img.name, "size": img.size});
+    let mut a = doc("aaa", vec![]);
+    let mut i1 = ident.clone();
+    i1["crop"] = json!([0.1, 0.1, 0.5, 0.5]);
+    a.instances.insert("i1".into(), rec(3, "aaa", i1));
+    let mut b = doc("bbb", vec![]);
+    let mut i1b = ident.clone();
+    i1b["gray"] = json!(true);
+    b.instances.insert("i1".into(), rec(2, "bbb", i1b));
+    b.instances.insert("i2".into(), rec(4, "bbb", ident.clone()));
+    b.instances.insert("gone".into(), rec(5, "bbb", json!({"gone": true})));
+    layout_store::save_own(dir.path(), &a).unwrap();
+    layout_store::save_own(dir.path(), &b).unwrap();
+
+    let merged = layout_store::load(dir.path(), &[img]);
+    assert_eq!(merged.instances.len(), 2, "tombstones are dropped");
+    assert!(merged.instances["i1"].data.contains_key("crop"), "newest record wins");
+    assert!(!merged.instances["i1"].data.contains_key("gray"));
+    assert!(!merged.instances["i1"].data.contains_key("moved"));
+
+    // Move the file in Finder: both instances follow it, as one file.
+    fs::create_dir_all(dir.path().join("new")).unwrap();
+    fs::rename(dir.path().join("old/hero.jpg"), dir.path().join("new/hero.jpg")).unwrap();
+    let after = scan::scan(dir.path(), &scan::DimCache::default()).images;
+    let merged = layout_store::load(dir.path(), &after);
+    for id in ["i1", "i2"] {
+        assert_eq!(merged.instances[id].data["src"], "new/hero.jpg");
+        assert_eq!(merged.instances[id].data["moved"], true);
+    }
+    // A file that's gone hides its instances (they stay in the files).
+    let merged = layout_store::load(dir.path(), &[]);
+    assert!(merged.instances.is_empty());
+    let own = layout_store::read_own(dir.path(), "bbb");
+    assert_eq!(own.instances.len(), 3);
+}
+
+#[test]
+fn old_layout_files_without_instances_still_load() {
+    let text = r#"{"version":1,"device":"x","clock":1,"items":{},"groups":{}}"#;
+    let doc: LayoutDoc = serde_json::from_str(text).unwrap();
+    assert!(doc.instances.is_empty());
+    // And an empty map isn't written, so older versions read the file as before.
+    assert!(!serde_json::to_string(&doc).unwrap().contains("instances"));
 }
 
 #[test]
@@ -259,4 +311,61 @@ fn dropped_files_of_any_kind_are_copied_but_folders_and_hidden_files_are_not() {
     let mut added = fsops::import(board.path(), &list, "").unwrap();
     added.sort();
     assert_eq!(added, vec!["brief.pdf".to_string(), "ref.png".to_string()]);
+}
+
+#[test]
+fn collected_images_get_safe_unused_names_and_undo_removes_only_them() {
+    use crate::collect;
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("refs")).unwrap();
+    let mut png = Vec::new();
+    image::RgbImage::new(3, 2).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+
+    // The extension follows the bytes; reserved characters go.
+    assert_eq!(collect::safe_name("photo.php", &png), "photo.php.png");
+    assert_eq!(collect::safe_name("a/b:c?.jpeg", &png), "a b c.png");
+    assert_eq!(collect::safe_name("..hidden.png", &png), "hidden.png");
+    assert_eq!(collect::safe_name("", &png), "image.png");
+    assert_eq!(collect::safe_name("notes.txt", b"plain text"), "notes.txt");
+    assert_eq!(collect::name_from_url("https://x.com/a/b/Hero%20Pose.jpg?w=200#top"), "Hero Pose.jpg");
+    assert_eq!(collect::name_from_url("https://x.com"), "");
+
+    let a = collect::save_bytes(dir.path(), "refs", "shot.png", &png).unwrap();
+    let b = collect::save_bytes(dir.path(), "refs", "shot.png", &png).unwrap();
+    assert_eq!(a, "refs/shot.png");
+    assert_eq!(b, "refs/shot 2.png");
+    assert!(collect::save_bytes(dir.path(), "../out", "x.png", &png).is_err());
+    assert!(collect::save_bytes(dir.path(), "refs", "x.png", &[]).is_err());
+
+    // Undo leaves a file that changed since, and removes one that didn't.
+    fs::write(dir.path().join(&b), b"edited").unwrap();
+    assert!(collect::discard(dir.path(), &b, png.len() as u64).is_err());
+    assert!(dir.path().join(&b).exists());
+    collect::discard(dir.path(), &a, png.len() as u64).unwrap();
+    assert!(!dir.path().join(&a).exists());
+}
+
+#[test]
+fn objects_merge_newest_wins_and_two_windows_never_lose_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    // Two windows of one computer, each with edits the other hasn't seen.
+    let mut a = doc("me", vec![("x.jpg", rec(1, "me", json!({"x": 1})))]);
+    a.objects.insert("note1".into(), rec(2, "me", json!({"kind": "note", "text": "old"})));
+    let mut b = doc("me", vec![("y.jpg", rec(3, "me", json!({"x": 2})))]);
+    b.objects.insert("note1".into(), rec(4, "me", json!({"kind": "note", "text": "new"})));
+    b.objects.insert("view1".into(), rec(5, "me", json!({"kind": "view"})));
+    layout_store::save_own(dir.path(), &a).unwrap();
+    layout_store::save_own(dir.path(), &b).unwrap();
+    // The older window saves again: nothing the other one wrote is lost.
+    layout_store::save_own(dir.path(), &a).unwrap();
+    let own = layout_store::read_own(dir.path(), "me");
+    assert!(own.items.contains_key("x.jpg") && own.items.contains_key("y.jpg"));
+    assert_eq!(own.objects["note1"].data["text"], "new");
+
+    let mut c = doc("other", vec![]);
+    c.objects.insert("view1".into(), rec(6, "other", json!({"gone": true})));
+    layout_store::save_own(dir.path(), &c).unwrap();
+    let merged = layout_store::load(dir.path(), &[]);
+    assert_eq!(merged.objects.len(), 1, "a deleted object is left out");
+    assert_eq!(merged.objects["note1"].data["text"], "new");
 }

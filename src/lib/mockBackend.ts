@@ -124,6 +124,8 @@ export function mockBackend(): Backend {
     images = images.map((img) => (img.kind !== "file" && pick() < cloudShare ? { ...img, width: 0, height: 0, onlineOnly: true } : img));
   }
   let own: LayoutDoc = { version: 1, device: "browser", clock: 0, items: {}, groups: {} };
+  // Files saved by pasting or dropping: their bytes, served as thumbnails.
+  const imported = new Map<string, Blob>();
   const listeners = new Map<string, Set<(p: string) => void>>();
   const emit = (event: string, payload = "") => listeners.get(event)?.forEach((h) => h(payload));
 
@@ -132,6 +134,8 @@ export function mockBackend(): Backend {
       clock: own.clock,
       items: Object.fromEntries(Object.entries(own.items).filter(([, r]) => !r.gone)),
       groups: { ...own.groups },
+      instances: Object.fromEntries(Object.entries(own.instances ?? {}).filter(([, r]) => !r.gone && r.src && byPath(r.src))),
+      objects: Object.fromEntries(Object.entries(own.objects ?? {}).filter(([, r]) => !("gone" in r))) as MergedLayout["objects"],
       missing: {},
       moved: [],
       people: 1
@@ -154,6 +158,18 @@ export function mockBackend(): Backend {
       own = structuredClone(doc);
     },
     compactLayout: async () => {},
+    async saveExport(name, bytes) {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "image/png" }));
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      return name;
+    },
+    dragOut: async () => false,
+    newWindow: async (root) => void window.open(`${location.pathname}${root ? `?open=${encodeURIComponent(root)}` : ""}`, "_blank"),
     async moveImage(from, toFolder, copy) {
       const img = byPath(from);
       if (!img) throw new Error(`${from} is no longer on disk`);
@@ -182,8 +198,38 @@ export function mockBackend(): Backend {
       setTimeout(() => emit("files-changed"), 50);
       return next;
     },
-    importFiles: async () => [],
-    onDrop: () => () => {},
+    async importBytes(toFolder, name, bytes) {
+      const blob = new Blob([bytes.slice().buffer]);
+      let width = 0, height = 0, kind: "image" | "file" = "file";
+      try {
+        const bmp = await createImageBitmap(blob);
+        [width, height, kind] = [bmp.width, bmp.height, "image"];
+        bmp.close();
+      } catch {
+        /* not a picture: a file tile */
+      }
+      const base = (name || "image").replace(/[/\\:*?"<>|]/g, " ").trim() || "image";
+      let file = base;
+      let k = 2;
+      const taken = (nm: string) => images.some((i) => i.path === (toFolder ? `${toFolder}/${nm}` : nm));
+      while (taken(file)) file = base.includes(".") ? base.replace(/(\.[^.]+)$/, ` ${k++}$1`) : `${base} ${k++}`;
+      const path = toFolder ? `${toFolder}/${file}` : file;
+      const ext = file.includes(".") ? file.split(".").pop()!.toLowerCase() : "";
+      images = [...images, { path, folder: toFolder, name: file, ext, size: bytes.length, mtime: Date.now(), width, height, fileId: `mock-import-${path}`, onlineOnly: false, kind }];
+      imported.set(path, blob);
+      setTimeout(() => emit("files-changed"), 50);
+      return path;
+    },
+    async importUrl() {
+      throw new Error("Saving from a web address works in the desktop app");
+    },
+    async discardImport(path, size) {
+      const img = byPath(path);
+      if (!img || img.size !== size) throw new Error(`${path} has changed since it was added`);
+      images = images.filter((i) => i !== img);
+      imported.delete(path);
+      setTimeout(() => emit("files-changed"), 50);
+    },
     async createFolder(parent, name) {
       const path = parent ? `${parent}/${name}` : name;
       folders = [...folders, { path, name, parent }];
@@ -199,6 +245,8 @@ export function mockBackend(): Backend {
     async loadThumb(path: string, tier: Tier) {
       const img = byPath(path);
       if (!img || img.kind === "file") throw new Error("missing");
+      const saved = imported.get(path);
+      if (saved) return { blob: saved, size: [img.width, img.height] as [number, number] };
       // Simulate decode cost so loading order is visible in the browser build,
       // and a download for online-only files.
       const full = real.get(img.path) ?? img;
