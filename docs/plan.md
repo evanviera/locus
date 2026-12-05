@@ -12,6 +12,13 @@ Evan found the nested boxes unusable and asked for a reference-board feel. What 
 - **Other files** (PDF, MP4, XLSX, ...) are tiles with the extension and a link that opens the file.
 - Kept: dropping on another folder's group moves the file on disk (confirm + undo), per-person layout files, Auto rows until someone touches a group. Group records now carry `canvas: 2`; 0.1 nested positions are ignored (their mode is kept).
 
+## 0.1 Dec 5 2026: labels above frames, Arrange (0.3)
+
+- A folder's name sits in a 30-unit strip above its frame (`LABEL`); the group's outer box (`wy`, `h`) includes the strip, the frame starts at `wy + LABEL`.
+- Each group stores optional `pad` (frame to images), `gap` (between images) and `sort` (image order in tidy rows: name, date, size, type, shape) in its GroupRec, only when not the default.
+- Arrange panel (toolbar, canvas and folder right-click): folder order (name, file count, recently changed, size), layout (packed, rows, one column, one row), space between folders, padding, image gap, image order, optional tidy of hand-arranged folders. Previews live from a snapshot; Apply is one undo step; Cancel restores. Last board options are remembered per computer.
+- Files dragged in from Finder/Explorer are copied into the folder under the drop point (board folder on empty canvas) after a confirm.
+
 ## 1. The idea in one paragraph
 
 Open any folder and see every image under it on one infinite canvas. Each folder is a box, and its subfolders are boxes inside it, laid out like a disk-space map. Inside a box you arrange freely: move, resize, rotate, flip, stack. Nothing gets packaged. The images stay where they are on disk, and the arrangement lives in a small hidden folder next to them, shared with everyone who opens the same folder. If someone moves a file in Finder or Explorer, the image moves to its new box the next time you look. For a studio that keeps pre-production art in deep folder trees, this replaces clicking through subfolders with seeing the whole tree at once, and organizing it by hand when you want to.

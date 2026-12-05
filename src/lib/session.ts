@@ -1,6 +1,6 @@
 import type { Backend } from "../ipc";
 import type { BoardPayload, GroupRec, ItemRec, LayoutDoc, Stamped } from "../types";
-import { type Board, type GroupNode, type ItemNode, GAP, PAD, buildBoard, freeze, groupRec, itemRec, layoutBoard, pinAll } from "./board.js";
+import { type Board, type GroupNode, type ItemNode, GAP, ROW_H, buildBoard, freeze, groupRec, itemRec, layoutBoard, pinAll } from "./board.js";
 import type { Change, Snapshot } from "../canvas/scene";
 import { applySnapshot } from "../canvas/scene.js";
 
@@ -28,6 +28,11 @@ export class Session {
   /** Folders made on this board this session: shown even while empty, so
    *  there is somewhere to drop images into. */
   private keepEmpty = new Set<string>();
+  /** Paths this computer just created by moving, copying or renaming: not
+   *  "new" to the person who did it, so they get no unread dot. */
+  private expected = new Set<string>();
+  private reloading: Promise<void> | null = null;
+  private reloadAgain = false;
   onBoard: (board: Board, keepCamera: boolean) => void = () => {};
   onNotice: (text: string, undo?: () => void) => void = () => {};
   /** Ask the person before anything changes on disk. Resolves to null on cancel. */
@@ -165,6 +170,7 @@ export class Session {
           y: dropAt.y - to.y + (it.wy - anchor.wy) - anchor.w / anchor.aspect / 2
         };
         done.push({ from: it.path, to: dest, fromFolder: it.group.path, rec });
+        this.expected.add(dest);
       } catch (e) {
         this.onNotice(`Couldn't ${copy ? "copy" : "move"} ${it.img.name}. ${String(e)}`);
       }
@@ -198,6 +204,7 @@ export class Session {
         if (copy) continue; // copies are left on disk; undo only forgets the layout
         try {
           const back = await this.backend.moveImage(d.to, d.fromFolder, false);
+          this.expected.add(back);
           this.tombstone(d.to);
           this.own.items[back] = this.stamp<ItemRec>({ ...d.rec, moved: true, x: undefined, y: undefined });
         } catch (e) {
@@ -209,9 +216,60 @@ export class Session {
     };
     const redo = () =>
       this.moveFiles(done.map((d) => this.board.items.get(d.from)).filter((x): x is ItemNode => !!x), to, copy, dropAt, false);
+    const summary = `${verb} ${done.length === 1 ? items[0].img.name : `${done.length} files`} to ${to.name || "the board folder"}.`;
+    if (copy) {
+      // Undo would have to delete the copies, which Locus never does on its own.
+      this.onNotice(summary);
+      return true;
+    }
     if (record) this.push({ label: verb, undo, redo });
-    this.onNotice(`${verb} ${done.length === 1 ? items[0].img.name : `${done.length} files`} to ${to.name || "the board folder"}.`, () => void this.undo());
+    this.onNotice(summary, () => void this.undo());
     return true;
+  }
+
+  /** Files dropped in from outside: copied into the folder they were dropped
+   *  on (the board folder on empty canvas), laid out in a row from the drop
+   *  point. Asks first; the originals are left where they were. */
+  async importDropped(sources: string[], to: { path: string; name: string }, at: { x: number; y: number }) {
+    const n = sources.length;
+    const where = to.name || "the board folder";
+    const sure = await this.ask({
+      title: `Copy ${n === 1 ? `“${sources[0].split(/[\\/]/).pop()}”` : `${n.toLocaleString()} files`} into “${where}”?`,
+      body: `This makes ${n === 1 ? "a copy of the file" : "copies of the files"} in ${to.path || "the board folder"} on disk. The originals stay where they are.`,
+      confirm: "Copy"
+    });
+    if (!sure) return;
+    let added: string[];
+    try {
+      added = await this.backend.importFiles(sources, to.path);
+    } catch (e) {
+      this.onNotice(`Couldn't copy the files. ${String(e)}`);
+      return;
+    }
+    if (!added.length) {
+      this.onNotice("Nothing was copied: folders and hidden files are skipped.");
+      return;
+    }
+    const g = this.board.groups.get(to.path);
+    pinAll(this.board);
+    this.persistUnplaced();
+    if (g) {
+      if (freeze(g)) {
+        this.write([], [g]);
+        for (const it of g.items) this.own.items[it.path] = this.stamp<ItemRec>(itemRec(it));
+      }
+      let x = at.x - g.x - ROW_H / 2;
+      for (const p of added) {
+        this.expected.add(p);
+        this.own.items[p] = this.stamp<ItemRec>({ x, y: at.y - g.y - ROW_H / 2, w: ROW_H, name: p.split("/").pop() });
+        x += ROW_H + GAP;
+      }
+    } else {
+      for (const p of added) this.expected.add(p);
+    }
+    await this.flush();
+    await this.reload(true);
+    this.onNotice(`Copied ${added.length === 1 ? added[0].split("/").pop() : `${added.length} files`} into ${where}.`);
   }
 
   async createFolder(parent: { path: string }, name: string): Promise<string | null> {
@@ -228,7 +286,7 @@ export class Session {
 
   /** Where files sent to a folder from the menu land: under what it holds. */
   belowContents(to: GroupNode, first: ItemNode) {
-    return { x: to.wx + PAD + first.w / 2, y: to.wy + to.h + GAP * 3 + first.w / first.aspect / 2 };
+    return { x: to.wx + to.pad + first.w / 2, y: to.wy + to.h + Math.max(to.gap, GAP) * 3 + first.w / first.aspect / 2 };
   }
 
   /** Make a folder next to the selection's folder and move the selection
@@ -318,6 +376,7 @@ export class Session {
       const next = swap(it.path);
       if (!next) continue;
       this.tombstone(it.path);
+      this.expected.add(next);
       this.own.items[next] = this.stamp<ItemRec>({ ...itemRec(it), name: next.split("/").pop() });
     }
     if (folder) {
@@ -338,8 +397,32 @@ export class Session {
     return to;
   }
 
-  /** Rescan the disk and merge everyone's layout again. */
-  async reload(keepCamera: boolean) {
+  /** Rescan the disk and merge everyone's layout again. Calls that arrive
+   *  while one is running (the file watcher firing after our own move, say)
+   *  are folded into one more rescan after it, never run side by side. */
+  async reload(keepCamera: boolean): Promise<void> {
+    if (this.reloading) {
+      this.reloadAgain = true;
+      return this.reloading;
+    }
+    this.reloading = (async () => {
+      try {
+        do {
+          this.reloadAgain = false;
+          try {
+            await this.reloadOnce(keepCamera);
+          } catch (e) {
+            this.onNotice(`Couldn't rescan the folder. ${String(e)}`);
+          }
+        } while (this.reloadAgain);
+      } finally {
+        this.reloading = null;
+      }
+    })();
+    return this.reloading;
+  }
+
+  private async reloadOnce(keepCamera: boolean) {
     await this.flush();
     const payload = await this.backend.rescan();
     this.clock = Math.max(this.clock, payload.layout.clock);
@@ -347,7 +430,8 @@ export class Session {
     this.missing = Object.keys(payload.layout.missing).length;
     // Keep this device's unsaved view of its own document.
     this.own = { ...payload.own, items: { ...payload.own.items, ...this.own.items }, groups: { ...payload.own.groups, ...this.own.groups } };
-    const seen = new Set(this.board.items.keys());
+    const seen = new Set([...this.board.items.keys(), ...this.expected]);
+    this.expected.clear();
     const prev = this.board;
     this.board = buildBoard(payload.scan, payload.layout, seen, prev, this.keepEmpty);
     // New-file dots that were showing stay until the board is reopened.

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Backend } from "../ipc";
 import type { GroupNode, ItemNode } from "../lib/board";
-import { isFile, layoutBoard, tidy } from "../lib/board.js";
+import { groupAt, isFile, layoutBoard, tidy } from "../lib/board.js";
 import { arrangeInRows, matchSizes } from "../lib/arrange.js";
 import type { Session } from "../lib/session";
 import { Scene, snapshot } from "../canvas/scene.js";
@@ -14,6 +14,8 @@ import { type MenuActions, bringToFront, canvasMenu, groupMenu, itemMenu, sendTo
 import { copyImage, copyText } from "../lib/clipboard.js";
 import { CloudStatus } from "./CloudStatus.js";
 import { ConfirmDialog, type ConfirmRequest } from "./ConfirmDialog.js";
+import { ArrangePanel } from "./ArrangePanel.js";
+import { useArrange } from "./useArrange.js";
 
 interface Props {
   backend: Backend;
@@ -50,6 +52,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const [cloudPaused, setCloudPaused] = useState(false);
   const showStats = new URLSearchParams(location.search).has("stats");
+  const arrangeBoard = useArrange(session);
 
   const board = session.board;
   let imageCount = 0;
@@ -79,10 +82,22 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
     session.onNotice = (text, undo) => setNotice({ text, undo });
     session.ask = (q) => new Promise((resolve) => setConfirmReq({ ...q, resolve }));
     const offFiles = backend.on("files-changed", () => void session.reload(true));
+    const offDrop = backend.onDrop((paths, at) => {
+      const host = hostRef.current?.getBoundingClientRect();
+      if (!host || at.x < host.left || at.y < host.top || at.x > host.right || at.y > host.bottom) return;
+      const w = scene.toWorld(at.x - host.left, at.y - host.top);
+      const g = groupAt(session.board, w.x, w.y);
+      void session.importDropped(paths, g ?? { path: "", name: session.board.rootName }, w);
+    });
+    // Letting go of Space in another window must not leave the hand tool on.
+    const onBlur = () => scene.setSpace(false);
+    window.addEventListener("blur", onBlur);
     const offLayout = backend.on("layout-changed", () => void session.reload(true));
     return () => {
       offFiles();
       offLayout();
+      offDrop();
+      window.removeEventListener("blur", onBlur);
       void session.flush();
       scene.dispose();
       sceneRef.current = null;
@@ -187,7 +202,9 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       newFolder: (parent) => void newFolder(parent),
       renameFile: (it) => void session.renameFile(it),
       renameFolder: (g) => void session.renameFolder(g),
-      rescan: () => void session.reload(true)
+      rescan: () => void session.reload(true),
+      arrangeBoard: () => arrangeBoard.start(null),
+      arrangeFolder: (g) => arrangeBoard.start(g)
     };
   };
 
@@ -209,6 +226,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         case "sidebar": return setSidebar((s) => !s);
         case "reload": return void session.reload(true);
         case "reveal-root": return void backend.reveal("");
+        case "arrange": return arrangeBoard.start(null);
         case "new-folder": {
           const target = sel()[0]?.group ?? { path: "", name: session.board.rootName };
           return newFolder(target);
@@ -225,7 +243,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       const scene = sceneRef.current;
-      if (!scene || viewer || confirmReq) return;
+      if (!scene || viewer || confirmReq || arrangeBoard.open) return;
       const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select");
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); runCommand(e.shiftKey ? "redo" : "undo"); return; }
@@ -246,7 +264,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       if (e.key === " ") { e.preventDefault(); scene.setSpace(true); return; }
       const items = sel();
       switch (e.key) {
-        case "Escape": if (!scene.zoomOut()) scene.select([]); break;
+        case "Escape": if (!scene.cancelDrag() && !scene.zoomOut()) scene.select([]); break;
         case "Enter": if (items[0]) { if (isFile(items[0])) void backend.openFile(items[0].path); else setViewer(items[0]); } break;
         case "a": case "A": if (items.length > 1) arrange(); break;
         case "]": scene.transformSelection((xs) => bringToFront(session.board, xs)); break;
@@ -270,7 +288,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       window.removeEventListener("keyup", up);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewer, runCommand, board, confirmReq]);
+  }, [viewer, runCommand, board, confirmReq, arrangeBoard.open]);
 
   const onQuery = (q: string) => {
     setQuery(q);
@@ -308,6 +326,8 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         onQuery={onQuery}
         onSearchKey={onSearchKey}
         onFit={() => sceneRef.current?.fit()}
+        onArrange={() => arrangeBoard.start(null)}
+        arranging={!!arrangeBoard.open}
         onTheme={onTheme}
         onToggleSidebar={() => setSidebar((s) => !s)}
         onClose={onClose}
@@ -336,6 +356,16 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         </div>
       </div>
       {viewer && <Viewer item={viewer} source={viewerSource} onStep={step} onClose={() => setViewer(null)} />}
+      {arrangeBoard.open && (
+        <ArrangePanel
+          folder={arrangeBoard.open.folder ? { name: arrangeBoard.open.folder.name, free: arrangeBoard.open.folder.mode === "free" } : null}
+          anyFree={board.drawGroups.some((g) => g.mode === "free")}
+          options={arrangeBoard.open.options}
+          onChange={arrangeBoard.change}
+          onApply={arrangeBoard.apply}
+          onCancel={arrangeBoard.cancel}
+        />
+      )}
       {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} />}
       {confirmReq && <ConfirmDialog req={confirmReq} onDone={() => setConfirmReq(null)} />}
       {notice && (

@@ -101,16 +101,27 @@ export class TextureStore {
   }
 
   /** Forget images that are no longer on the board. */
-  retain(paths: Set<string>) {
+  /** Path -> file version (size and modified time) of what is loaded. */
+  private versions = new Map<string, string>();
+  private live = new Map<string, string>();
+
+  /** Keep only what is still on the board. `paths` maps each image to its
+   *  version; a file saved over in place (same name, new content) drops its
+   *  old thumbnails so the new picture loads. */
+  retain(paths: Map<string, string>) {
+    this.live = paths;
+    const stale = (p: string) => !paths.has(p) || (this.versions.has(p) && this.versions.get(p) !== paths.get(p));
+    for (const [key] of this.failed) if (stale(key.slice(0, key.lastIndexOf("|")))) this.failed.delete(key);
     for (const [path, slot] of this.atlas) {
-      if (!paths.has(path)) {
+      if (stale(path)) {
         this.freeSlots.push(slot.index);
         this.atlas.delete(path);
       }
     }
     for (const [key, s] of this.singles) {
-      if (!paths.has(key.slice(0, key.lastIndexOf("|")))) this.dropSingle(key, s);
+      if (stale(key.slice(0, key.lastIndexOf("|")))) this.dropSingle(key, s);
     }
+    for (const p of [...this.versions.keys()]) if (!paths.has(p) || this.versions.get(p) !== paths.get(p)) this.versions.delete(p);
     this.background = this.background.filter((p) => paths.has(p));
     this.cloudBackground = this.cloudBackground.filter((p) => paths.has(p));
   }
@@ -189,9 +200,14 @@ export class TextureStore {
   private start(key: string, path: string, tier: Tier | "atlas", cloud: boolean) {
     this.inflight.set(key, cloud);
     if (cloud) this.cloudInflight += 1;
+    const version = this.live.get(path);
+    // The board changed while this was loading (file gone or replaced): drop it.
+    const outdated = () => this.live.get(path) !== version;
     const source: Tier = tier === "atlas" ? "256" : tier;
     this.load(path, source)
       .then(async ({ blob, size }) => {
+        if (outdated()) return;
+        if (version !== undefined) this.versions.set(path, version);
         if (size) this.onSize(path, size[0], size[1], true);
         if (tier === "atlas") {
           const probe = await createImageBitmap(blob, { premultiplyAlpha: "none" });
@@ -236,6 +252,7 @@ export class TextureStore {
 
   private putAtlas(path: string, bmp: ImageBitmap) {
     const gl = this.gl;
+    if (this.atlas.has(path)) return; // a second load finished first
     if (!this.atlasTex) this.reserve(1);
     const index = this.allocSlot();
     const layer = Math.floor(index / PER_LAYER);

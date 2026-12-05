@@ -12,13 +12,19 @@ import { justify, skyline } from "./pack.js";
 // that reflow as image shapes arrive. Touching anything inside makes it
 // "free" (every image keeps the spot it was given), and Tidy goes back.
 
-export const HEADER = 40;
+/** The folder name sits in this strip above the group's frame. */
+export const LABEL = 30;
+/** Defaults for a group's padding (frame to images) and gap between images. */
 export const PAD = 16;
 export const GAP = 10;
 export const ROW_H = 220;
 export const GROUP_GAP = 140;
 /** Tiles for files that aren't pictures: a page-like card. */
 export const FILE_ASPECT = 0.8;
+
+/** How images in a tidy (auto) group are ordered. */
+export const ITEM_SORTS = ["name", "date", "size", "type", "shape"] as const;
+export type ItemSort = (typeof ITEM_SORTS)[number];
 
 export interface ItemNode {
   path: string;
@@ -82,6 +88,10 @@ export interface GroupNode {
   /** Width an auto group keeps for this session, so learning image shapes or
    *  a rescan reflows rows inside it instead of reshaping it. */
   keepW?: number;
+  /** Space between the frame and the images, between images, and image order. */
+  pad: number;
+  gap: number;
+  sort: ItemSort;
 }
 
 export interface Board {
@@ -117,7 +127,8 @@ export function buildBoard(
       g = {
         path, name: path ? path.split("/").pop()! : rootName, label: path ? path.split("/").join("  /  ") : rootName,
         items: [], index: 0, mode: "auto", hasRec: false,
-        x: 0, y: 0, w: 0, h: 0, lx: 0, ly: 0, wx: 0, wy: 0, total: 0
+        x: 0, y: 0, w: 0, h: 0, lx: 0, ly: 0, wx: 0, wy: 0, total: 0,
+        pad: PAD, gap: GAP, sort: "name"
       };
       groups.set(path, g);
     }
@@ -160,6 +171,10 @@ export function buildBoard(
     const g = groups.get(path);
     if (!g) continue;
     g.mode = rec.mode === "free" ? "free" : "auto";
+    const r = rec as GroupRec;
+    if (typeof r.pad === "number" && r.pad >= 0 && r.pad <= 400) g.pad = r.pad;
+    if (typeof r.gap === "number" && r.gap >= 0 && r.gap <= 400) g.gap = r.gap;
+    if (r.sort && (ITEM_SORTS as readonly string[]).includes(r.sort)) g.sort = r.sort as ItemSort;
     if ((rec as GroupRec).canvas !== 2) continue; // nested layout from 0.1: keep only the mode
     g.x = rec.x;
     g.y = rec.y;
@@ -190,7 +205,7 @@ function naturalWidth(g: GroupNode): number {
   let row = 0;
   for (const it of g.items) {
     area += it.aspect * ROW_H * ROW_H * 1.15;
-    row += it.aspect * ROW_H + GAP;
+    row += it.aspect * ROW_H + g.gap;
   }
   return Math.max(Math.sqrt(area * 1.4), Math.min(row, ROW_H * 3), ROW_H);
 }
@@ -206,8 +221,9 @@ function extent(it: ItemNode) {
 /** Lay out a group's contents (relative to its origin) and size its frame. */
 function sizeGroup(g: GroupNode) {
   if (g.mode === "auto") {
-    const cw = g.hasRec && g.w > 0 ? Math.max(ROW_H, g.w - PAD * 2) : g.keepW ? g.keepW - PAD * 2 : naturalWidth(g);
-    const rows = justify(g.items.map((it) => it.aspect), cw, ROW_H, GAP);
+    const cw = g.hasRec && g.w > 0 ? Math.max(ROW_H, g.w - g.pad * 2) : g.keepW ? Math.max(ROW_H, g.keepW - g.pad * 2) : naturalWidth(g);
+    g.items.sort(itemOrder(g.sort));
+    const rows = justify(g.items.map((it) => it.aspect), cw, ROW_H, g.gap);
     g.items.forEach((it, i) => {
       const r = rows.boxes[i];
       it.x = r.x;
@@ -231,8 +247,8 @@ function sizeGroup(g: GroupNode) {
       const any = maxY > -Infinity;
       const x0 = any ? minX : 0;
       const width = any ? Math.max(maxX - minX, ROW_H * 3) : naturalWidth(g);
-      const startY = any ? maxY + GAP * 3 : 0;
-      const rows = justify(unplaced.map((it) => it.aspect), width, ROW_H, GAP, false);
+      const startY = any ? maxY + Math.max(g.gap, GAP) * 3 : 0;
+      const rows = justify(unplaced.map((it) => it.aspect), width, ROW_H, g.gap, false);
       unplaced.forEach((it, i) => {
         const r = rows.boxes[i];
         it.x = x0 + r.x;
@@ -246,7 +262,8 @@ function sizeGroup(g: GroupNode) {
   frameGroup(g);
 }
 
-/** Frame = everything in the group, plus padding and a strip for the name. */
+/** Outer box = the name strip on top, then the frame: everything in the
+ *  group plus its padding. `wy`/`h` cover both; the frame starts at `wy + LABEL`. */
 function frameGroup(g: GroupNode) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const it of g.items) {
@@ -263,10 +280,10 @@ function frameGroup(g: GroupNode) {
     x1 = ROW_H * 1.6;
     y1 = ROW_H * 0.6;
   }
-  g.lx = x0 - PAD;
-  g.ly = y0 - HEADER;
-  g.w = x1 - x0 + PAD * 2;
-  g.h = y1 - y0 + HEADER + PAD;
+  g.lx = x0 - g.pad;
+  g.ly = y0 - g.pad - LABEL;
+  g.w = x1 - x0 + g.pad * 2;
+  g.h = y1 - y0 + g.pad * 2 + LABEL;
 }
 
 export function placeItemWorld(it: ItemNode) {
@@ -361,7 +378,11 @@ export function pinAll(board: Board): GroupNode[] {
 }
 
 export function groupRec(g: GroupNode): GroupRec {
-  return { x: round(g.x), y: round(g.y), w: round(g.w), h: round(g.h), mode: g.mode, canvas: 2 };
+  const rec: GroupRec = { x: round(g.x), y: round(g.y), w: round(g.w), h: round(g.h), mode: g.mode, canvas: 2 };
+  if (g.pad !== PAD) rec.pad = g.pad;
+  if (g.gap !== GAP) rec.gap = g.gap;
+  if (g.sort !== "name") rec.sort = g.sort;
+  return rec;
 }
 
 export function itemRec(it: ItemNode): ItemRec {
@@ -384,11 +405,23 @@ export function freeze(g: GroupNode): boolean {
   return true;
 }
 
-/** Back to tidy rows, in name order, at the group's current width. */
+const byName = (a: ItemNode, b: ItemNode) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: "base" });
+
+/** Order of images in tidy rows. Ties fall back to the name, so it is stable. */
+export function itemOrder(sort: ItemSort): (a: ItemNode, b: ItemNode) => number {
+  switch (sort) {
+    case "date": return (a, b) => b.img.mtime - a.img.mtime || byName(a, b);
+    case "size": return (a, b) => b.img.size - a.img.size || byName(a, b);
+    case "type": return (a, b) => a.kind.localeCompare(b.kind) || a.img.ext.localeCompare(b.img.ext) || byName(a, b);
+    case "shape": return (a, b) => b.aspect - a.aspect || byName(a, b);
+    default: return byName;
+  }
+}
+
+/** Back to tidy rows, in the group's sort order, at its current width. */
 export function tidy(g: GroupNode) {
   g.mode = "auto";
   g.hasRec = true;
-  g.items.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: "base" }));
   for (const it of g.items) {
     it.rot = 0;
     it.fx = false;
@@ -408,11 +441,13 @@ export function groupAt(board: Board, x: number, y: number): GroupNode | null {
   return hit;
 }
 
-/** A group whose name strip is under the point: grabbing it moves the group. */
+/** A group whose name strip (or frame edge) is under the point: grabbing it
+ *  moves the group. The strip sits above the frame; the frame's top padding
+ *  counts too, so a group with no visible label can still be grabbed. */
 export function headerAt(board: Board, x: number, y: number): GroupNode | null {
   let hit: GroupNode | null = null;
   for (const g of board.drawGroups) {
-    if (x >= g.wx && x <= g.wx + g.w && y >= g.wy && y <= g.wy + HEADER && (!hit || g.w * g.h < hit.w * hit.h)) hit = g;
+    if (x >= g.wx && x <= g.wx + g.w && y >= g.wy && y <= g.wy + LABEL + g.pad && (!hit || g.w * g.h < hit.w * hit.h)) hit = g;
   }
   return hit;
 }

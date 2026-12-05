@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { type Backend, getBackend } from "./ipc.js";
 import { Session } from "./lib/session.js";
-import { type Theme, applyTheme, prefs } from "./lib/prefs.js";
+import { THEMES, type Theme, applyTheme, prefs } from "./lib/prefs.js";
 import { Welcome } from "./components/Welcome.js";
 import { BoardScreen } from "./components/BoardScreen.js";
 import { UpdateBar } from "./components/UpdateBar.js";
@@ -29,6 +29,9 @@ export default function App() {
       setOpening(true);
       setError(null);
       try {
+        // Save the open board first: opening another folder points the
+        // native side at it, and a late save must not land there.
+        await session?.flush();
         const payload = await backend.openBoard(root);
         prefs.addRecent(root);
         setRecent(prefs.recent());
@@ -39,7 +42,7 @@ export default function App() {
         setOpening(false);
       }
     },
-    [backend]
+    [backend, session]
   );
 
   const pick = useCallback(async () => {
@@ -52,10 +55,15 @@ export default function App() {
     if (backend && !backend.native && !session) void open("/Volumes/Studio/Pre-production");
   }, [backend, session, open]);
 
+  // File > Open Folder works with or without a board open; View > Theme steps
+  // through the themes (the toolbar has the full list).
   useEffect(() => {
-    if (!backend || session) return;
-    return backend.on("menu", (cmd) => cmd === "open" && void pick());
-  }, [backend, session, pick]);
+    if (!backend) return;
+    return backend.on("menu", (cmd) => {
+      if (cmd === "open") void pick();
+      if (cmd === "theme") setTheme((t) => THEMES[(THEMES.indexOf(t) + 1) % THEMES.length]);
+    });
+  }, [backend, pick]);
 
   if (!backend) return null;
   return (

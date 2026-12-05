@@ -1,4 +1,4 @@
-import { type Board, type GroupNode, type ItemNode, matchesQuery } from "../lib/board.js";
+import { type Board, type GroupNode, type ItemNode, LABEL, matchesQuery } from "../lib/board.js";
 import type { FolderStyle } from "../lib/prefs";
 import type { TextureStore } from "./textures";
 import { type FolderColors, drawFolder } from "./folders.js";
@@ -30,8 +30,9 @@ export function drawBoard(
     if (g.w * cam.zoom < 2) continue;
     drawFolder(r, colors, style, g, px);
     if (g === dropTarget) {
-      const radius = Math.min(6 * px, g.w / 2, g.h / 2);
-      r.push(g.wx + g.w / 2, g.wy + g.h / 2, g.w / 2, g.h / 2, 0, false, false, null, 0, MODE_SOLID, colors.accentSoft, radius);
+      const h = Math.max(0, g.h - LABEL);
+      const radius = Math.min(6 * px, g.w / 2, h / 2);
+      r.push(g.wx + g.w / 2, g.wy + LABEL + h / 2, g.w / 2, h / 2, 0, false, false, null, 0, MODE_SOLID, colors.accentSoft, radius);
     }
   }
 

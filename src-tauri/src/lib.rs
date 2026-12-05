@@ -142,17 +142,38 @@ fn create_folder(state: State<AppState>, parent: String, name: String) -> Result
     fsops::create_folder(&current_root(&state)?, &parent, &name)
 }
 
+/// Show a file or folder in Finder / Explorer, selected in its folder.
 #[tauri::command]
 fn reveal(state: State<AppState>, path: String) -> Result<(), String> {
     let root = current_root(&state)?;
-    let target = if path.is_empty() { root.clone() } else { root.join(&path) };
-    let folder = if target.is_dir() { target } else { target.parent().unwrap_or(&root).to_path_buf() };
-    open::that_detached(folder).map_err(|e| e.to_string())
+    let target = fsops::inside(&root, &path)?;
+    if !target.exists() {
+        return Err(format!("{path} is no longer on disk"));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        return std::process::Command::new("open").arg("-R").arg(&target).spawn().map(|_| ()).map_err(|e| e.to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let mut arg = std::ffi::OsString::from("/select,");
+        arg.push(&target);
+        return std::process::Command::new("explorer").arg(arg).spawn().map(|_| ()).map_err(|e| e.to_string());
+    }
+    #[allow(unreachable_code)]
+    {
+        let folder = if target.is_dir() { target.clone() } else { target.parent().unwrap_or(&root).to_path_buf() };
+        open::that_detached(folder).map_err(|e| e.to_string())
+    }
 }
 
 #[tauri::command]
 fn open_file(state: State<AppState>, path: String) -> Result<(), String> {
-    open::that_detached(current_root(&state)?.join(path)).map_err(|e| e.to_string())
+    let target = fsops::inside(&current_root(&state)?, &path)?;
+    if !target.exists() {
+        return Err(format!("{path} is no longer on disk"));
+    }
+    open::that_detached(target).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -199,10 +220,7 @@ fn parse_thumb(state: &AppState, uri_path: &str) -> Result<(thumbs::Tier, PathBu
     let (tier, rel) = trimmed.split_once('/').ok_or(400u16)?;
     let tier = thumbs::Tier::parse(tier).ok_or(404u16)?;
     let root = current_root(state).map_err(|_| 404u16)?;
-    if rel.split('/').any(|s| s == "..") {
-        return Err(403);
-    }
-    let path = root.join(rel);
+    let path = fsops::inside(&root, rel).map_err(|_| 403u16)?;
     Ok((tier, root, path))
 }
 

@@ -1,3 +1,5 @@
+import { type ArrangeOptions, DEFAULT_ARRANGE } from "./arrangeBoard.js";
+
 // Per-computer conveniences kept in localStorage. Everything shared lives in
 // the board folder instead.
 
@@ -43,7 +45,10 @@ export const prefs = {
   },
   setFolderStyle: (v: FolderStyle) => write("locus:folder-style", v),
   sidebar: () => read<boolean>("locus:sidebar", true),
-  setSidebar: (v: boolean) => write("locus:sidebar", v)
+  setSidebar: (v: boolean) => write("locus:sidebar", v),
+  /** Last options used in Arrange board. */
+  arrange: (): ArrangeOptions => ({ ...DEFAULT_ARRANGE, ...read<Partial<ArrangeOptions>>("locus:arrange", {}) }),
+  setArrange: (o: ArrangeOptions) => write("locus:arrange", o)
 };
 
 export function applyTheme(t: Theme) {

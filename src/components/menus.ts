@@ -31,6 +31,8 @@ export interface MenuActions {
   renameFile(it: ItemNode): void;
   renameFolder(g: GroupNode): void;
   rescan(): void;
+  arrangeBoard(): void;
+  arrangeFolder(g: GroupNode): void;
 }
 
 const MOD = (mac: boolean) => (mac ? "⌘" : "Ctrl+");
@@ -111,6 +113,7 @@ export function groupMenu(a: MenuActions, g: GroupNode): MenuEntry[] {
     { label: "Fit folder", run: () => a.fitGroup(g) },
     { label: "Select everything in it", run: () => a.select(g.items) },
     { label: "Tidy into rows", disabled: g.mode === "auto", run: () => a.tidy(g) },
+    { label: "Arrange folder…", run: () => a.arrangeFolder(g) },
     "-",
     { label: finder(a.isMac), run: () => a.reveal(g.path) },
     { label: "Copy path", run: () => a.copyText(a.fullPath(g.path), "Path") },
@@ -125,6 +128,7 @@ export function canvasMenu(a: MenuActions): MenuEntry[] {
   return [
     { label: "Fit board", hint: `${MOD(a.isMac)}0`, run: a.fitBoard },
     { label: "Select all", hint: `${MOD(a.isMac)}A`, disabled: !all.length, run: () => a.select(all) },
+    { label: "Arrange board…", disabled: !a.board.drawGroups.length, run: a.arrangeBoard },
     "-",
     { label: "New folder…", run: () => a.newFolder({ path: "", name: a.board.rootName }) },
     { label: "Show board folder", run: () => a.reveal("") },

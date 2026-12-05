@@ -71,7 +71,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &item(app, "locus:fit", "Fit Board", Some("CmdOrCtrl+0"))?,
             &item(app, "locus:sidebar", "Toggle Folders", Some("CmdOrCtrl+\\"))?,
             &PredefinedMenuItem::separator(app)?,
-            &item(app, "locus:theme", "Theme…", None)?,
+            &item(app, "locus:theme", "Next Theme", None)?,
             &PredefinedMenuItem::fullscreen(app, None)?,
         ],
     )?;

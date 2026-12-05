@@ -195,3 +195,52 @@ function scan_withCloud() {
   for (const img of s.images) if (img.folder === "c") Object.assign(img, { width: 0, height: 0, onlineOnly: true });
   return s;
 }
+
+describe("arrangeBoard", () => {
+  it("keeps groups apart with the chosen spacing, in the chosen order, for every layout", async () => {
+    const { arrangeBoard, DEFAULT_ARRANGE, LAYOUTS } = await import("../../src/lib/arrangeBoard");
+    for (const layout of LAYOUTS) {
+      const board = buildBoard(scan(), emptyLayout, null);
+      arrangeBoard(board, { ...DEFAULT_ARRANGE, layout, sort: "count", spacing: 50, padding: 30, gap: 4 });
+      expect(overlaps(board)).toBe(false);
+      for (const g of board.drawGroups) {
+        expect(g.pad).toBe(30);
+        expect(g.gap).toBe(4);
+        expect(g.hasRec).toBe(true);
+        // Images sit `pad` inside the frame, below the name strip.
+        const top = Math.min(...g.items.map((it) => it.minY));
+        expect(top - (g.wy + 30)).toBeCloseTo(30, 5);
+      }
+    }
+  });
+
+  it("orders a one-column board by file count and keeps its top-left corner", async () => {
+    const { arrangeBoard, DEFAULT_ARRANGE } = await import("../../src/lib/arrangeBoard");
+    const board = buildBoard(scan(), emptyLayout, null);
+    const x0 = Math.min(...board.drawGroups.map((g) => g.wx));
+    const y0 = Math.min(...board.drawGroups.map((g) => g.wy));
+    arrangeBoard(board, { ...DEFAULT_ARRANGE, layout: "column", sort: "count", spacing: 20 });
+    const byTop = [...board.drawGroups].sort((a, b) => a.wy - b.wy);
+    expect(byTop.map((g) => g.items.length)).toEqual([20, 12, 7, 3]);
+    expect(byTop[0].wx).toBeCloseTo(x0, 5);
+    expect(byTop[0].wy).toBeCloseTo(y0, 5);
+    expect(byTop[1].wy - (byTop[0].wy + byTop[0].h)).toBeCloseTo(20, 5);
+  });
+
+  it("orders images in tidy rows and stores non-default padding, gap and order", () => {
+    const board = buildBoard(scan(), emptyLayout, null);
+    const g = board.groups.get("a")!;
+    g.sort = "size";
+    g.pad = 40;
+    layoutBoard(board);
+    expect(g.items[0].img.size).toBeGreaterThan(g.items[1].img.size);
+    const rec = groupRec(g);
+    expect(rec.sort).toBe("size");
+    expect(rec.pad).toBe(40);
+    expect(rec.gap).toBeUndefined();
+    // And they come back from the record.
+    const again = buildBoard(scan(), { ...emptyLayout, groups: { a: { ...rec, t: 1, by: "x" } } }, null);
+    expect(again.groups.get("a")!.pad).toBe(40);
+    expect(again.groups.get("a")!.sort).toBe("size");
+  });
+});

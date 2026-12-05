@@ -1,4 +1,4 @@
-import { type GroupNode, HEADER } from "../lib/board.js";
+import { type GroupNode, LABEL } from "../lib/board.js";
 import type { FolderStyle } from "../lib/prefs";
 import { type RGBA, MODE_SOLID, type Renderer } from "./renderer.js";
 
@@ -21,25 +21,30 @@ export interface FolderColors {
  *  tint:      a plain shaded area, no outline */
 export function drawFolder(r: Renderer, colors: FolderColors, style: FolderStyle, g: GroupNode, px: number) {
   const { boxes, border, raised } = colors;
-  const radius = Math.min(6 * px, g.w / 2, g.h / 2);
-  const rect = (x: number, y: number, w: number, h: number, c: RGBA, rad = radius) =>
-    r.push(x + w / 2, y + h / 2, w / 2, h / 2, 0, false, false, null, 0, MODE_SOLID, c, rad);
+  // The name strip is above the frame; only Title bars fills it.
+  const top = g.wy + LABEL;
+  const h = Math.max(0, g.h - LABEL);
+  const radius = Math.min(6 * px, g.w / 2, h / 2);
+  const rect = (x: number, y: number, w: number, hh: number, c: RGBA, rad = radius) =>
+    r.push(x + w / 2, y + hh / 2, w / 2, hh / 2, 0, false, false, null, 0, MODE_SOLID, c, rad);
   if (style === "frames") {
     const line = px;
-    rect(g.wx, g.wy, g.w, g.h, border);
-    rect(g.wx + line, g.wy + line, g.w - line * 2, g.h - line * 2, boxes[0], Math.max(0, radius - line));
+    rect(g.wx, top, g.w, h, border);
+    rect(g.wx + line, top + line, g.w - line * 2, h - line * 2, boxes[0], Math.max(0, radius - line));
     return;
   }
   if (style === "bars") {
-    rect(g.wx, g.wy, g.w, g.h, boxes[1]);
-    const bar = Math.min(HEADER - 6, g.h);
-    rect(g.wx, g.wy, g.w, bar, border);
+    const bar = Math.min(LABEL, g.h);
+    const rad = Math.min(6 * px, g.w / 2, bar / 2);
+    rect(g.wx, g.wy, g.w, bar, border, rad);
     rect(g.wx, g.wy + bar / 2, g.w, bar / 2, border, 0);
+    rect(g.wx, top, g.w, h, boxes[1]);
+    rect(g.wx, top, g.w, h / 2, boxes[1], 0);
     return;
   }
   if (style === "alternate") {
-    rect(g.wx, g.wy, g.w, g.h, g.index % 2 ? raised : boxes[1]);
+    rect(g.wx, top, g.w, h, g.index % 2 ? raised : boxes[1]);
     return;
   }
-  rect(g.wx, g.wy, g.w, g.h, boxes[1]);
+  rect(g.wx, top, g.w, h, boxes[1]);
 }

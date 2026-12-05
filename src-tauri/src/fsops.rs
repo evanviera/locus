@@ -1,5 +1,5 @@
 //! File operations the board performs on disk: moving an image into another
-//! folder box, copying it, and adding dropped files. Every operation returns
+//! folder box, copying it, adding dropped files, renaming and new folders. Every operation returns
 //! the new relative path so the canvas (and its undo stack) can follow it.
 
 use std::fs;
@@ -20,12 +20,20 @@ pub fn free_name(dir: &Path, file_name: &str) -> PathBuf {
         .expect("an unused name")
 }
 
-fn inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
-    if rel.split('/').any(|seg| seg == ".." ) {
+/// A path inside the board folder. Relative paths from the UI use `/`; an
+/// absolute path, a drive letter or a `..` step would point outside, so they
+/// are refused.
+pub fn inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    use std::path::Component;
+    if rel.is_empty() {
+        return Ok(root.to_path_buf());
+    }
+    let p = Path::new(rel);
+    let plain = p.components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir));
+    if !plain || rel.split(['/', '\\']).any(|seg| seg == "..") {
         return Err("Path leaves the board folder".into());
     }
-    let p = if rel.is_empty() { root.to_path_buf() } else { root.join(rel) };
-    Ok(p)
+    Ok(root.join(p))
 }
 
 /// Move (or copy) `from` (relative) into the folder `to_folder` (relative).
@@ -59,10 +67,15 @@ pub fn import(root: &Path, sources: &[String], to_folder: &str) -> Result<Vec<St
     let mut out = Vec::new();
     for s in sources {
         let src = Path::new(s);
-        if crate::scan::is_image(src).is_none() || !src.is_file() {
+        // Any file is welcome (other files show as tiles); folders and
+        // hidden files are skipped.
+        if !src.is_file() {
             continue;
         }
         let name = src.file_name().ok_or("No file name")?.to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
         let dest = free_name(&dir, &name);
         fs::copy(src, &dest).map_err(|e| e.to_string())?;
         out.push(crate::scan::rel_path(root, &dest));
