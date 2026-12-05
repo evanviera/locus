@@ -47,7 +47,7 @@ export function drawBoard(
   for (const it of board.drawItems) {
     if (it.minX > vx1 || it.minY > vy1 || it.maxX < vx0 || it.maxY < vy0) continue;
     visible += 1;
-    const alpha = dim && !matchesQuery(it, query) ? 0.14 : 1;
+    const alpha = (dim && !matchesQuery(it, query) ? 0.14 : 1) * it.opacity;
     const cx = it.wx + it.ww / 2;
     const cy = it.wy + it.wh / 2;
     const rot = (it.rot * Math.PI) / 180;

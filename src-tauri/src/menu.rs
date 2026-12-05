@@ -1,6 +1,6 @@
 use tauri::{
     menu::{AboutMetadataBuilder, Menu, MenuItem, MenuItemBuilder, PredefinedMenuItem, Submenu},
-    AppHandle, Emitter,
+    AppHandle, Emitter, Manager,
 };
 
 fn item(app: &AppHandle, id: &str, label: &str, accel: Option<&str>) -> tauri::Result<MenuItem<tauri::Wry>> {
@@ -38,6 +38,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         "File",
         true,
         &[
+            &item(app, "locus:new-window", "New Window", Some("CmdOrCtrl+N"))?,
             &item(app, "locus:open", "Open Folder…", Some("CmdOrCtrl+O"))?,
             &item(app, "locus:reload", "Rescan Folder", Some("CmdOrCtrl+R"))?,
             &item(app, "locus:reveal-root", "Show Board Folder", Some("CmdOrCtrl+Shift+R"))?,
@@ -77,6 +78,12 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &PredefinedMenuItem::separator(app)?,
             &item(app, "locus:gray", "Grayscale", None)?,
             &item(app, "locus:pick-color", "Pick Color", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item(app, "locus:lock", "Lock or Unlock", None)?,
+            &item(app, "locus:group", "Group", Some("CmdOrCtrl+G"))?,
+            &item(app, "locus:ungroup", "Ungroup", Some("CmdOrCtrl+Shift+G"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &item(app, "locus:export-selection", "Export Selection as PNG…", None)?,
         ],
     )?;
     let view_menu = Submenu::with_items(
@@ -88,6 +95,13 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &item(app, "locus:sidebar", "Toggle Folders", Some("CmdOrCtrl+\\"))?,
             &PredefinedMenuItem::separator(app)?,
             &item(app, "locus:gray-all", "Grayscale Canvas", None)?,
+            &item(app, "locus:lock-canvas", "Lock Canvas", None)?,
+            &item(app, "locus:collapse-all", "Collapse All Folders", None)?,
+            &item(app, "locus:expand-all", "Expand All Folders", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item(app, "locus:add-note", "Add Note", None)?,
+            &item(app, "locus:save-view", "Save View…", None)?,
+            &item(app, "locus:export-board", "Export Board as PNG…", None)?,
             &PredefinedMenuItem::separator(app)?,
             &item(app, "locus:on-top", "Always on Top", Some("CmdOrCtrl+Shift+T"))?,
             &item(app, "locus:compact", "Compact Reference Mode", Some("CmdOrCtrl+Shift+M"))?,
@@ -106,8 +120,21 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     Menu::with_items(app, &[&app_menu, &file_menu, &edit_menu, &image_menu, &view_menu, &window_menu])
 }
 
+/// Menu commands go to the window in front (the first one, if none is focused).
 pub fn forward(app: &AppHandle, id: &str) {
-    if let Some(cmd) = id.strip_prefix("locus:") {
-        let _ = app.emit("menu", cmd.to_string());
+    let Some(cmd) = id.strip_prefix("locus:") else { return };
+    let windows = app.webview_windows();
+    let target = windows
+        .iter()
+        .find(|(_, w)| w.is_focused().unwrap_or(false))
+        .or_else(|| windows.iter().next())
+        .map(|(label, _)| label.clone());
+    match target {
+        Some(label) => {
+            let _ = app.emit_to(label.as_str(), "menu", cmd.to_string());
+        }
+        None => {
+            let _ = app.emit("menu", cmd.to_string());
+        }
     }
 }

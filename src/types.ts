@@ -60,6 +60,10 @@ export interface ItemRec {
   gray?: boolean;
   /** Where an imported image came from (the web page or image URL). */
   source?: string;
+  /** 0.1 to 1, for comparing references; absent means fully opaque. */
+  opacity?: number;
+  /** Locked against accidental moves and edits. */
+  locked?: boolean;
 }
 
 export type Crop = [number, number, number, number];
@@ -91,6 +95,40 @@ export interface GroupRec {
   sort?: string;
 }
 
+/** A free-floating note, or with `attach` a caption: it sits under that
+ *  canvas object (by key) and moves with it, and `x`/`y` are ignored. */
+export interface NoteRec {
+  kind: "note";
+  x: number;
+  y: number;
+  /** Width in world units (text wraps); font size in world units. */
+  w: number;
+  size: number;
+  text: string;
+  attach?: string;
+}
+
+/** A visual group of canvas objects from any folders; no file moves. */
+export interface VGroupRec {
+  kind: "vgroup";
+  name: string;
+  /** Canvas object keys (file paths or instance ids). */
+  members: string[];
+}
+
+/** A saved view: a region of the board to come back to. */
+export interface ViewRec {
+  kind: "view";
+  name: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** Board objects that aren't files, keyed by id. */
+export type ObjectRec = NoteRec | VGroupRec | ViewRec;
+
 export type Stamped<T> = T & { t: number; by: string };
 
 export interface LayoutDoc {
@@ -101,6 +139,8 @@ export interface LayoutDoc {
   groups: Record<string, Stamped<GroupRec>>;
   /** Extra canvas instances, by instance id (absent in files from 0.3 and older). */
   instances?: Record<string, Stamped<InstanceRec>>;
+  /** Notes, virtual groups and saved views, by id; `{ gone: true }` deletes. */
+  objects?: Record<string, Stamped<ObjectRec | { gone: true }>>;
 }
 
 export interface MergedLayout {
@@ -109,6 +149,7 @@ export interface MergedLayout {
   groups: Record<string, Stamped<GroupRec>>;
   /** Instances whose source file is on disk (followed if it moved). */
   instances?: Record<string, Stamped<InstanceRec>>;
+  objects?: Record<string, Stamped<ObjectRec>>;
   missing: Record<string, Stamped<ItemRec>>;
   moved: { from: string; to: string }[];
   people: number;

@@ -2,7 +2,7 @@ import { type Board, type GroupNode, type ItemNode, layoutBoard, pinAll } from "
 
 // Layout edits as before/after snapshots: what undo restores and what gets saved.
 
-export type ItemState = Pick<ItemNode, "x" | "y" | "w" | "rot" | "fx" | "fy" | "z" | "crop" | "gray" | "aspect">;
+export type ItemState = Pick<ItemNode, "x" | "y" | "w" | "rot" | "fx" | "fy" | "z" | "crop" | "gray" | "aspect" | "opacity" | "locked">;
 export type GroupState = Pick<GroupNode, "x" | "y" | "w" | "h" | "mode" | "pad" | "gap" | "sort">;
 
 export interface Snapshot {
@@ -17,7 +17,7 @@ export interface Change {
 
 export function snapshot(items: Iterable<ItemNode>, groups: Iterable<GroupNode>): Snapshot {
   const s: Snapshot = { items: new Map(), groups: new Map() };
-  for (const it of items) s.items.set(it, { x: it.x, y: it.y, w: it.w, rot: it.rot, fx: it.fx, fy: it.fy, z: it.z, crop: it.crop, gray: it.gray, aspect: it.aspect });
+  for (const it of items) s.items.set(it, { x: it.x, y: it.y, w: it.w, rot: it.rot, fx: it.fx, fy: it.fy, z: it.z, crop: it.crop, gray: it.gray, aspect: it.aspect, opacity: it.opacity, locked: it.locked });
   for (const g of groups) s.groups.set(g, { x: g.x, y: g.y, w: g.w, h: g.h, mode: g.mode, pad: g.pad, gap: g.gap, sort: g.sort });
   return s;
 }

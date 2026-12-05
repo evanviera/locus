@@ -4,6 +4,8 @@ import {
 import { type Snapshot, applySnapshot, beforeEdit, snapshot } from "./edits.js";
 import { type Rect, anchorFor, dropTargetAt } from "./picking.js";
 import type { Scene } from "./scene";
+import { type SnapTargets, snapBox, snapTargets } from "./snap.js";
+import { selectionBounds } from "./overlay.js";
 
 // Pointer input on the canvas: what a press grabs (an image, a group's name,
 // a handle, the crop, empty canvas), dragging it, and what letting go does.
@@ -11,7 +13,13 @@ import type { Scene } from "./scene";
 
 export type Drag =
   | { kind: "pan"; sx: number; sy: number; cx: number; cy: number }
-  | { kind: "items"; sx: number; sy: number; moved: boolean; before: Snapshot | null; starts: Map<ItemNode, { x: number; y: number }>; frames: Map<GroupNode, Rect> | null }
+  | {
+      kind: "items"; sx: number; sy: number; moved: boolean; before: Snapshot | null; starts: Map<ItemNode, { x: number; y: number }>; frames: Map<GroupNode, Rect> | null;
+      /** Moving a virtual group: never a drop onto a folder. */
+      noDrop?: boolean;
+      snap?: SnapTargets | null;
+      box0?: { x0: number; y0: number; x1: number; y1: number };
+    }
   | { kind: "group"; g: GroupNode; sx: number; sy: number; ox: number; oy: number; before: Snapshot; moved: boolean }
   | { kind: "scale"; items: ItemNode[]; before: Snapshot; ax: number; ay: number; d0: number; starts: Map<ItemNode, { cx: number; cy: number; w: number }>; moved?: boolean }
   | { kind: "rotate"; it: ItemNode; before: Snapshot; a0: number; r0: number; moved?: boolean }
@@ -20,6 +28,13 @@ export type Drag =
 export function startGroupDrag(s: Scene, g: GroupNode, w: { x: number; y: number }) {
   pinAll(s.board!);
   s.drag = { kind: "group", g, sx: w.x, sy: w.y, ox: g.x, oy: g.y, before: snapshot([], [g]), moved: false };
+}
+
+function startItemsDrag(s: Scene, w: { x: number; y: number }, items: ItemNode[], noDrop: boolean) {
+  s.drag = {
+    kind: "items", sx: w.x, sy: w.y, moved: false, before: null, frames: null, noDrop,
+    starts: new Map(items.map((x) => [x, { x: x.x, y: x.y }]))
+  };
 }
 
 export function onDown(s: Scene, e: PointerEvent) {
@@ -42,12 +57,23 @@ export function onDown(s: Scene, e: PointerEvent) {
     return;
   }
   s.host.setPointerCapture(e.pointerId);
+  const pan = () => (s.drag = { kind: "pan", sx: p.x, sy: p.y, cx: s.cam.x, cy: s.cam.y });
   if (e.button === 1 || s.space || (e.button === 0 && e.altKey && e.shiftKey)) {
-    s.drag = { kind: "pan", sx: p.x, sy: p.y, cx: s.cam.x, cy: s.cam.y };
+    pan();
     return;
   }
   if (e.button !== 0) return;
   const sel = [...s.selection];
+  const frozen = s.canvasLocked || sel.some((it) => it.locked);
+  if (handle && frozen) return;
+  const vlabel = target.closest?.(".vgroup-label") as HTMLElement | null;
+  const vg = vlabel && s.vgroups.find((v) => v.id === vlabel.dataset.vgroup);
+  if (vg) {
+    s.select(vg.members, e.shiftKey || e.metaKey);
+    if (s.canvasLocked || vg.members.some((it) => it.locked)) return void pan();
+    startItemsDrag(s, w, vg.members, true);
+    return;
+  }
   if (sel.length && handle === "scale") {
     const corner = target.dataset.corner ?? "se";
     const anchor = anchorFor(sel, corner);
@@ -68,7 +94,7 @@ export function onDown(s: Scene, e: PointerEvent) {
     return;
   }
   const labelled = s.labelGroup(target);
-  if (labelled) return startGroupDrag(s, labelled, w);
+  if (labelled) return s.canvasLocked ? void pan() : startGroupDrag(s, labelled, w);
   const it = itemAt(s.board, w.x, w.y);
   if (it) {
     if (e.shiftKey || e.metaKey) {
@@ -76,16 +102,19 @@ export function onDown(s: Scene, e: PointerEvent) {
       else s.selection.add(it);
       s.events.selectionChanged(s.selection.size);
     } else if (!s.selection.has(it)) s.select([it]);
+    // A locked image (or a locked canvas) is selected but never moved: the drag pans.
     const items = [...s.selection];
-    s.drag = {
-      kind: "items", sx: w.x, sy: w.y, moved: false, before: null, frames: null,
-      starts: new Map(items.map((x) => [x, { x: x.x, y: x.y }]))
-    };
+    if (s.canvasLocked || items.some((x) => x.locked)) {
+      pan();
+      s.invalidate();
+      return;
+    }
+    startItemsDrag(s, w, items, false);
     s.invalidate();
     return;
   }
   const header = headerAt(s.board, w.x, w.y);
-  if (header) return startGroupDrag(s, header, w);
+  if (header) return s.canvasLocked ? void pan() : startGroupDrag(s, header, w);
   s.drag = { kind: "marquee", sx: p.x, sy: p.y, additive: e.shiftKey || e.metaKey };
 }
 
@@ -125,14 +154,34 @@ export function onMove(s: Scene, e: PointerEvent) {
         layoutBoard(s.board);
       }
       d.moved = true;
-      for (const [it, s] of d.starts) {
-        it.x = s.x + dx;
-        it.y = s.y + dy;
+      const moving = [...d.starts.keys()];
+      // Dragged out of the window: hand the files to the other app.
+      if (outsideWindow(e) && !d.noDrop && s.events.dragOut(moving)) {
+        s.cancelDrag();
+        return;
+      }
+      if (!d.snap) {
+        const r = s.renderer;
+        d.snap = snapTargets(s.board, new Set(moving), { x0: s.cam.x, y0: s.cam.y, x1: s.cam.x + r.width / s.cam.zoom, y1: s.cam.y + r.height / s.cam.zoom });
+        d.box0 = selectionBounds(moving);
+      }
+      let sdx = dx;
+      let sdy = dy;
+      s.guides = { x: [], y: [] };
+      if (!(e.metaKey || e.ctrlKey) && d.box0) {
+        const b = d.box0;
+        const hit = snapBox(d.snap, { x0: b.x0 + dx, y0: b.y0 + dy, x1: b.x1 + dx, y1: b.y1 + dy }, 6 / s.cam.zoom);
+        sdx += hit.dx;
+        sdy += hit.dy;
+        s.guides = { x: hit.gx, y: hit.gy };
+      }
+      for (const [it, st] of d.starts) {
+        it.x = st.x + sdx;
+        it.y = st.y + sdy;
         touched.add(it.group);
       }
       // Instances never move their file, so they have no drop target.
-      const moving = [...d.starts.keys()];
-      s.dropTarget = moving.some((it) => it.inst) ? null : dropTargetAt(d.frames!, moving, w);
+      s.dropTarget = d.noDrop || moving.some((it) => it.inst) ? null : dropTargetAt(d.frames!, moving, w);
       break;
     }
     case "group": {
@@ -186,6 +235,7 @@ export function onUp(s: Scene, e: PointerEvent) {
   }
   const d = s.drag;
   s.drag = null;
+  s.guides = { x: [], y: [] };
   if (!d || !s.board) return;
   const p = s.local(e);
   const board = s.board;
@@ -206,7 +256,7 @@ export function onUp(s: Scene, e: PointerEvent) {
       const target = s.dropTarget;
       s.dropTarget = null;
       const items = [...d.starts.keys()];
-      if (target && !items.some((it) => it.inst) && items.every((it) => it.group !== target)) {
+      if (target && !d.noDrop && !items.some((it) => it.inst) && items.every((it) => it.group !== target)) {
         const w = s.toWorld(p.x, p.y);
         applySnapshot(board, d.before);
         s.events.moveFiles(items, target, e.altKey, w);
@@ -242,3 +292,8 @@ export function onUp(s: Scene, e: PointerEvent) {
   s.invalidate();
 }
 
+
+/** The pointer has left the window (it is captured, so moves still arrive). */
+function outsideWindow(e: PointerEvent) {
+  return e.clientX < 0 || e.clientY < 0 || e.clientX > window.innerWidth || e.clientY > window.innerHeight;
+}

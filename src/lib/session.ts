@@ -1,8 +1,10 @@
 import type { Backend } from "../ipc";
-import type { BoardPayload, GroupRec, InstanceRec, ItemRec, LayoutDoc, Stamped } from "../types";
+import type { BoardPayload, GroupRec, InstanceRec, ItemRec, LayoutDoc, ObjectRec, Stamped } from "../types";
+import { BoardObjects } from "./objects.js";
 import { type Board, type GroupNode, type ItemNode, GAP, buildBoard, freeze, groupRec, instanceRec, itemRec, layoutBoard, pinAll, sourcesOf } from "./board.js";
 import type { Change, Snapshot } from "../canvas/scene";
 import { applySnapshot } from "../canvas/scene.js";
+import { viewPrefs } from "./prefs.js";
 
 // One open board: the model, this computer's own layout document (the only
 // layout file it ever writes), saving, undo/redo and moving files on disk.
@@ -33,6 +35,10 @@ export class Session {
   expected = new Set<string>();
   private reloading: Promise<void> | null = null;
   private reloadAgain = false;
+  /** Notes, virtual groups and saved views. */
+  readonly objects: BoardObjects;
+  /** Folders folded to their name on this computer (personal). */
+  readonly collapsed: Set<string>;
   onBoard: (board: Board, keepCamera: boolean) => void = () => {};
   onNotice: (text: string, undo?: () => void) => void = () => {};
   /** Ask the person before anything changes on disk. Resolves to null on cancel. */
@@ -43,7 +49,10 @@ export class Session {
     this.clock = Math.max(payload.layout.clock, payload.own.clock);
     this.people = payload.layout.people;
     this.missing = Object.keys(payload.layout.missing).length;
-    this.board = buildBoard(payload.scan, payload.layout, this.readSeen(), undefined, this.keepEmpty);
+    this.collapsed = viewPrefs.collapsed(root);
+    this.board = buildBoard(payload.scan, payload.layout, this.readSeen(), undefined, this.keepEmpty, this.collapsed);
+    this.objects = new BoardObjects(() => this.own, (r) => this.stamp(r), () => this.scheduleSave());
+    this.objects.load(payload.layout.objects);
     this.markSeen();
     this.persistUnplaced();
   }
@@ -131,6 +140,34 @@ export class Session {
     } catch (e) {
       this.onNotice(`Couldn't save the layout. ${String(e)}`);
     }
+  }
+
+  /** Fold folders to their names, or open them again (this computer only). */
+  setCollapsed(paths: string[], on: boolean) {
+    for (const p of paths) {
+      const g = this.board.groups.get(p);
+      if (!g || !g.items.length) continue;
+      if (on) this.collapsed.add(p);
+      else this.collapsed.delete(p);
+      g.collapsed = on;
+    }
+    viewPrefs.setCollapsed(this.root, this.collapsed);
+    layoutBoard(this.board);
+    this.onBoard(this.board, true);
+  }
+
+  /** Add, change or remove (null) notes, virtual groups or saved views, as one undoable step. */
+  setObjects(changes: [string, ObjectRec | null][], label = "Edit") {
+    if (!changes.length) return;
+    const before = changes.map(([id]) => [id, this.objects.get(id) ?? null] as [string, ObjectRec | null]);
+    const apply = (list: [string, ObjectRec | null][]) => {
+      for (const [id, r] of list) {
+        if (r) this.objects.set(id, r);
+        else if (this.objects.get(id)) this.objects.remove(id);
+      }
+    };
+    apply(changes);
+    this.push({ label, undo: () => apply(before), redo: () => apply(changes) });
   }
 
   // ---------- edits and undo ----------
@@ -415,17 +452,20 @@ export class Session {
     this.clock = Math.max(this.clock, payload.layout.clock);
     this.people = payload.layout.people;
     this.missing = Object.keys(payload.layout.missing).length;
-    // Keep this device's unsaved view of its own document.
+    // Keep this device's unsaved edits, and take newer ones another window
+    // of this computer saved to the same file.
     this.own = {
       ...payload.own,
-      items: { ...payload.own.items, ...this.own.items },
-      groups: { ...payload.own.groups, ...this.own.groups },
-      instances: { ...payload.own.instances, ...this.own.instances }
+      items: newest(payload.own.items, this.own.items),
+      groups: newest(payload.own.groups, this.own.groups),
+      instances: newest(payload.own.instances ?? {}, this.own.instances ?? {}),
+      objects: newest(payload.own.objects ?? {}, this.own.objects ?? {})
     };
+    this.objects.load(payload.layout.objects);
     const seen = new Set([...this.board.items.keys(), ...this.expected]);
     this.expected.clear();
     const prev = this.board;
-    this.board = buildBoard(payload.scan, payload.layout, seen, prev, this.keepEmpty);
+    this.board = buildBoard(payload.scan, payload.layout, seen, prev, this.keepEmpty, this.collapsed);
     // New-file dots that were showing stay until the board is reopened.
     for (const it of this.board.items.values()) if (prev.items.get(it.path)?.isNew) it.isNew = true;
     layoutBoard(this.board);
@@ -433,4 +473,14 @@ export class Session {
     this.persistUnplaced();
     this.onBoard(this.board, keepCamera);
   }
+}
+
+/** Per key, the record with the later stamp (ties: the larger device id). */
+function newest<T extends { t: number; by: string }>(a: Record<string, T>, b: Record<string, T>): Record<string, T> {
+  const out = { ...a };
+  for (const [k, r] of Object.entries(b)) {
+    const cur = out[k];
+    if (!cur || r.t > cur.t || (r.t === cur.t && r.by >= cur.by)) out[k] = r;
+  }
+  return out;
 }

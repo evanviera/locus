@@ -45,6 +45,8 @@ export interface ItemNode {
   crop: Crop | null;
   gray: boolean;
   source?: string;
+  opacity: number;
+  locked: boolean;
   /** Position relative to the group origin (top-left of the image) and width. */
   x: number;
   y: number;
@@ -105,7 +107,12 @@ export interface GroupNode {
   pad: number;
   gap: number;
   sort: ItemSort;
+  /** Folded to its name (personal): its images aren't drawn. */
+  collapsed?: boolean;
 }
+
+/** Height of a collapsed folder: its name strip and a thin frame. */
+export const COLLAPSED_H = LABEL + 28;
 
 export interface Board {
   rootName: string;
@@ -154,6 +161,8 @@ export function makeNode(img: ImageEntry, g: GroupNode, rec: ItemRec | undefined
   return {
     key, path: img.path, img, kind, group: g, aspect, base, crop,
     gray: kind === "image" && !!rec?.gray, source: rec?.source,
+    opacity: typeof rec?.opacity === "number" ? Math.min(1, Math.max(0.1, rec.opacity)) : 1,
+    locked: !!rec?.locked,
     x: placed ? rec!.x! : 0,
     y: placed ? rec!.y! : 0,
     w: rec?.w ?? ROW_H * aspect,
@@ -200,7 +209,8 @@ export function buildBoard(
   layout: MergedLayout,
   seen: Set<string> | null,
   prev?: Board,
-  keepEmpty: Set<string> = new Set()
+  keepEmpty: Set<string> = new Set(),
+  collapsed: Set<string> = new Set()
 ): Board {
   const rootName = scan.folders.find((f) => f.path === "")?.name || scan.root.split(/[\\/]/).pop() || "Board";
   const known = new Set(scan.folders.map((f) => f.path));
@@ -265,6 +275,7 @@ export function buildBoard(
   order.forEach((g, i) => {
     g.index = i;
     g.total = g.items.length;
+    g.collapsed = collapsed.has(g.path) && g.items.length > 0;
   });
   board.groups = new Map(order.map((g) => [g.path, g]));
   board.drawGroups = order;
@@ -424,7 +435,8 @@ export function layoutBoard(board: Board) {
   const all: ItemNode[] = [];
   for (const g of board.drawGroups) {
     placeGroupWorld(g);
-    for (const it of g.items) all.push(it);
+    if (g.collapsed) g.h = COLLAPSED_H;
+    else for (const it of g.items) all.push(it);
   }
   // Stable: equal z keeps folder order.
   all.sort((a, b) => a.z - b.z);
@@ -437,6 +449,7 @@ export function layoutBoard(board: Board) {
 export function layoutGroup(g: GroupNode) {
   frameGroup(g);
   placeGroupWorld(g);
+  if (g.collapsed) g.h = COLLAPSED_H;
 }
 
 /** Give every group a stored place, so nothing moves on its own once the
@@ -470,6 +483,8 @@ export function itemRec(it: ItemNode): ItemRec {
   if (it.crop) rec.crop = it.crop.map((v) => Math.round(v * 1e5) / 1e5) as Crop;
   if (it.gray) rec.gray = true;
   if (it.source) rec.source = it.source;
+  if (it.opacity < 1) rec.opacity = Math.round(it.opacity * 100) / 100;
+  if (it.locked) rec.locked = true;
   return rec;
 }
 

@@ -5,16 +5,17 @@ One free-form canvas: each folder with files is a group you can drag anywhere, a
 ## Where code lives
 
 - `src-tauri/src/` — `lib.rs` (setup, `thumb://` protocol, IPC commands), `scan.rs` (walk + header sizes), `thumbs.rs` (decode, tiers, cache, shared team previews), `layout_store.rs` (per-device layout files: items, groups, instances; merge, follow moved files), `fsops.rs` (move/copy/rename), `collect.rs` (save pasted/dropped bytes and image URLs, undo an import), `watch.rs`, `menu.rs`, `tests.rs`.
-- `src/lib/` — `board.ts` (model + Auto/Free layout, canvas objects vs files, per-folder padding/gap/image order), `crop.ts` (non-destructive crop math), `instances.ts` (duplicates on the canvas), `collect.ts` + `importer.ts` (paste/drop into a folder), `windowMode.ts` (always on top, compact), `color.ts`, `arrangeBoard.ts` (Arrange panel), `pack.ts`, `session.ts` (saving, undo, file moves), `mockBackend.ts` (browser build), `prefs.ts` (incl. personal view settings).
-- `src/canvas/` — `renderer.ts` (WebGL2 instanced quads, grayscale, pixel reads), `textures.ts` (atlas + tiers + load queue), `scene.ts` (camera, frame, selection), `drag.ts` (pointer input and dragging), `cropTool.ts`, `draw.ts` (one frame), `overlay.ts` (DOM labels, file tiles, selection handles), `edits.ts`, `picking.ts`, `camera.ts`, `sizes.ts` (learning image shapes as files arrive).
-- `src/components/` — React chrome, prop-driven.
+- `src/lib/` — `board.ts` (model + Auto/Free layout, canvas objects vs files, per-folder padding/gap/image order, collapsed folders), `objects.ts` (shared notes, virtual groups, saved views), `notes.ts` (markdown-lite, caption placement), `exporter.ts` (flattened PNG), `dragIcon.ts`, `arrange.ts` (rows, align, distribute, normalize), `crop.ts` (non-destructive crop math), `instances.ts` (duplicates on the canvas), `collect.ts` + `importer.ts` (paste/drop into a folder), `windowMode.ts` (always on top, compact), `color.ts`, `arrangeBoard.ts` (Arrange panel), `pack.ts`, `session.ts` (saving, undo, file moves), `mockBackend.ts` (browser build), `prefs.ts` (incl. personal view settings).
+- `src/canvas/` — `renderer.ts` (WebGL2 instanced quads, grayscale, pixel reads), `textures.ts` (atlas + tiers + load queue), `scene.ts` (camera, frame, selection), `drag.ts` (pointer input and dragging), `cropTool.ts`, `notes.ts` (DOM notes layer), `snap.ts` (snapping while dragging), `draw.ts` (one frame), `overlay.ts` (DOM labels, file tiles, selection handles), `edits.ts`, `picking.ts`, `camera.ts`, `sizes.ts` (learning image shapes as files arrive).
+- `src/components/` — React chrome, prop-driven. `useReferenceTools.ts` (Milestone 1 tools) and `useBoardObjects.ts` (notes, groups, views, locks, opacity, collapse, export, drag out) keep BoardScreen small.
 - `src/styles.css` — `@import` barrel; real CSS in `src/styles/*.css`.
 
 ## Rules
 
 - The disk is the truth. Never modify image files; only move/copy/add when the person asks, always with undo. Crops, grayscale and duplicates live only in layout records.
 - A canvas object is not a file: `ItemNode.key` is unique (the path for a file's own item, an id for an instance), `ItemNode.path` is the file. Disk operations act on files (`sourcesOf`); arranging never moves a file unless the person drops it on another folder (instances never do).
-- Personal view state (always on top, compact, whole-canvas grayscale, camera) stays in localStorage; never put it in `.locus`.
+- Personal view state (always on top, compact, whole-canvas grayscale, canvas lock, collapsed folders, camera) stays in localStorage; never put it in `.locus`.
+- Each window has its own board: native commands take the calling `Webview` and look up its root by label; events go to one window with `emit_to`. `save_own` merges the file on disk first, so two windows on one board never lose each other's edits.
 - Each computer writes only `.locus/people/<its device id>.json`. Never write another device's file, and never empty your own file except through `trim_own` (records the snapshot already holds).
 - Never read an online-only (cloud placeholder) file in the background. Only the viewer's `full` tier may download one.
 - Keep files under ~600 lines; split before they grow (new UI in `src/components/`, logic in `src/lib/` or `src/canvas/`).

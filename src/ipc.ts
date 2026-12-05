@@ -25,6 +25,12 @@ export interface Backend {
   /** A thumbnail; reading an online-only file makes the sync app download it. */
   loadThumb(path: string, tier: Tier): Promise<LoadedThumb>;
   thumbUrl(path: string, tier: Tier): string;
+  /** Ask where to save an exported PNG and write it; the saved path, or null if cancelled. */
+  saveExport(name: string, bytes: Uint8Array): Promise<string | null>;
+  /** Start dragging files (full paths) out to another app. False where that isn't possible. */
+  dragOut(paths: string[], icon: string): Promise<boolean>;
+  /** Open another window (on a board folder, or the start screen). */
+  newWindow(root?: string): Promise<void>;
   on(event: "files-changed" | "layout-changed" | "menu", handler: (payload: string) => void): () => void;
 }
 
@@ -32,7 +38,10 @@ const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 
 async function tauriBackend(): Promise<Backend> {
   const { invoke, convertFileSrc } = await import("@tauri-apps/api/core");
-  const { listen } = await import("@tauri-apps/api/event");
+  // Events are for this window only: each window has its own board.
+  const { getCurrentWebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  const win = getCurrentWebviewWindow();
+  const listen = win.listen.bind(win);
   const url = (path: string, tier: Tier) => convertFileSrc(`${tier}/${path}`, "thumb");
   return {
     native: true,
@@ -51,6 +60,13 @@ async function tauriBackend(): Promise<Backend> {
     reveal: (path) => invoke("reveal", { path }),
     openFile: (path) => invoke("open_file", { path }),
     thumbUrl: url,
+    saveExport: (name, bytes) => invoke("save_export", bytes, { headers: { "x-name": encodeURIComponent(name) } }),
+    async dragOut(paths, icon) {
+      const { startDrag } = await import("@crabnebula/tauri-plugin-drag");
+      await startDrag({ item: paths, icon, mode: "copy" });
+      return true;
+    },
+    newWindow: (root) => invoke("new_window", { root: root ?? null }),
     async loadThumb(path, tier) {
       const res = await fetch(url(path, tier));
       if (!res.ok) throw new Error(`thumb ${res.status}`);

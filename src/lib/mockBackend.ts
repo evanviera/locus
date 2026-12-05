@@ -135,6 +135,7 @@ export function mockBackend(): Backend {
       items: Object.fromEntries(Object.entries(own.items).filter(([, r]) => !r.gone)),
       groups: { ...own.groups },
       instances: Object.fromEntries(Object.entries(own.instances ?? {}).filter(([, r]) => !r.gone && r.src && byPath(r.src))),
+      objects: Object.fromEntries(Object.entries(own.objects ?? {}).filter(([, r]) => !("gone" in r))) as MergedLayout["objects"],
       missing: {},
       moved: [],
       people: 1
@@ -157,6 +158,18 @@ export function mockBackend(): Backend {
       own = structuredClone(doc);
     },
     compactLayout: async () => {},
+    async saveExport(name, bytes) {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([bytes as BlobPart], { type: "image/png" }));
+      a.download = name;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+      return name;
+    },
+    dragOut: async () => false,
+    newWindow: async (root) => void window.open(`${location.pathname}${root ? `?open=${encodeURIComponent(root)}` : ""}`, "_blank"),
     async moveImage(from, toFolder, copy) {
       const img = byPath(from);
       if (!img) throw new Error(`${from} is no longer on disk`);

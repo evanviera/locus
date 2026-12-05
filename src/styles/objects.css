@@ -1,0 +1,264 @@
+/* Notes and captions, virtual groups, snapping guides, locks, collapsed
+   folders and saved views in the sidebar. */
+
+.notes {
+  position: absolute;
+  inset: 0;
+}
+
+.note {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 0.4em 0.55em;
+  color: var(--ui-text);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  background: var(--ui-surface-raised);
+  border: 1px solid transparent;
+  border-radius: 4px;
+  transform-origin: 0 0;
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.note.caption {
+  padding: 0.15em 0.4em;
+  color: var(--ui-text-muted);
+  cursor: default;
+}
+
+.note.selected {
+  border-color: var(--ui-accent);
+}
+
+.note-body p {
+  margin: 0;
+}
+
+.note-body .h1 {
+  font-size: 1.5em;
+  font-weight: var(--ui-weight-semibold);
+}
+
+.note-body .h2 {
+  font-size: 1.25em;
+  font-weight: var(--ui-weight-semibold);
+}
+
+.note-body .h3 {
+  font-weight: var(--ui-weight-semibold);
+}
+
+.note-body ul {
+  margin: 0;
+  padding-left: 1.2em;
+}
+
+.note-body code {
+  font-family: var(--ui-font-mono);
+  font-size: 0.9em;
+}
+
+.note-body .empty {
+  color: var(--ui-text-faint);
+}
+
+.note-edit {
+  display: block;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  background: transparent;
+  border: 0;
+  outline: none;
+  resize: none;
+  cursor: text;
+}
+
+.note-width {
+  position: absolute;
+  top: 0;
+  right: -4px;
+  bottom: 0;
+  width: 8px;
+  cursor: ew-resize;
+}
+
+/* Virtual groups: a dashed frame around chosen images, with a name to drag. */
+.vgroup {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border: 1px dashed var(--ui-border);
+  border-radius: var(--ui-radius-sm);
+  transform-origin: 0 0;
+}
+
+/* Top right, so it never sits on a folder's name (those are on the left). */
+.vgroup-label {
+  position: absolute;
+  bottom: 100%;
+  right: -1px;
+  max-width: 100%;
+  margin-bottom: var(--ui-space-1);
+  padding: 0 var(--ui-space-3);
+  overflow: hidden;
+  color: var(--ui-text-muted);
+  font-size: var(--ui-text-xs);
+  line-height: 20px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  background: var(--ui-surface-raised);
+  border-radius: var(--ui-radius-sm);
+  pointer-events: auto;
+  cursor: grab;
+}
+
+.vgroup-label:hover {
+  color: var(--ui-text);
+}
+
+/* Snapping guides while dragging. */
+.guide {
+  position: absolute;
+  top: 0;
+  left: 0;
+  background: var(--ui-accent);
+  pointer-events: none;
+}
+
+.guide.v {
+  width: 1px;
+}
+
+.guide.h {
+  height: 1px;
+}
+
+/* Locked: no handles, and a small lock mark on the selection. */
+.sel-frame.locked .sel-handle,
+.sel-frame.locked .sel-rotate {
+  display: none;
+}
+
+.sel-frame.locked {
+  border-style: dashed;
+}
+
+.canvas-host.locked {
+  cursor: grab;
+}
+
+.lock-chip {
+  position: absolute;
+  top: var(--ui-space-5);
+  right: var(--ui-space-5);
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-4);
+  padding: var(--ui-space-2) var(--ui-space-2) var(--ui-space-2) var(--ui-space-4);
+  color: var(--ui-text-muted);
+  font-size: var(--ui-text-xs);
+  background: var(--ui-surface-raised);
+  border-radius: var(--ui-radius-sm);
+}
+
+/* Collapse arrows: on a folder's name and in the sidebar. */
+.group-label .fold,
+.tree-fold {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: var(--ui-radius-sm);
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.group-label .fold::before,
+.tree-fold::before {
+  content: "";
+  display: block;
+  width: 5px;
+  height: 5px;
+  margin: 4px auto 0;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg);
+  opacity: 0.7;
+}
+
+.group-label.collapsed .fold::before,
+.tree-row.collapsed .tree-fold::before {
+  margin-top: 5px;
+  transform: rotate(-45deg);
+}
+
+.group-label .fold:hover,
+.tree-fold:hover:not(:disabled) {
+  background: var(--ui-surface-hover);
+}
+
+.tree-fold {
+  color: var(--chrome-muted);
+}
+
+.tree-fold:disabled {
+  visibility: hidden;
+}
+
+/* Saved views in the sidebar. */
+.sidebar-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sidebar nav + nav {
+  margin-top: var(--ui-space-6);
+}
+
+.sidebar-add,
+.tree-remove {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  color: var(--chrome-muted);
+  font-size: var(--ui-text-sm);
+  line-height: 1;
+  background: transparent;
+  border: 0;
+  border-radius: var(--ui-radius-sm);
+  cursor: pointer;
+}
+
+.sidebar-add:hover,
+.tree-remove:hover {
+  color: var(--chrome-text);
+  background: var(--chrome-hover);
+}
+
+.tree-remove {
+  opacity: 0;
+}
+
+.tree-row:hover .tree-remove,
+.tree-remove:focus-visible {
+  opacity: 1;
+}
+
+.sidebar-empty {
+  margin: 0;
+  padding: 0 var(--ui-space-4);
+  color: var(--chrome-muted);
+  font-size: var(--ui-text-xs);
+}

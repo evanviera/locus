@@ -55,3 +55,75 @@ export function matchSizes(items: ItemNode[]) {
     setWorld(it, cx - w / 2, cy - h / 2, w);
   }
 }
+
+export type AlignEdge = "left" | "hcenter" | "right" | "top" | "vcenter" | "bottom";
+
+function shift(it: ItemNode, dx: number, dy: number) {
+  it.x += dx;
+  it.y += dy;
+  it.minX += dx;
+  it.maxX += dx;
+  it.minY += dy;
+  it.maxY += dy;
+}
+
+/** Line up the selection's edges or centers (by their on-canvas bounds). */
+export function alignItems(items: ItemNode[], edge: AlignEdge) {
+  if (items.length < 2) return;
+  const x0 = Math.min(...items.map((it) => it.minX));
+  const x1 = Math.max(...items.map((it) => it.maxX));
+  const y0 = Math.min(...items.map((it) => it.minY));
+  const y1 = Math.max(...items.map((it) => it.maxY));
+  for (const it of items) {
+    switch (edge) {
+      case "left": shift(it, x0 - it.minX, 0); break;
+      case "right": shift(it, x1 - it.maxX, 0); break;
+      case "hcenter": shift(it, (x0 + x1) / 2 - (it.minX + it.maxX) / 2, 0); break;
+      case "top": shift(it, 0, y0 - it.minY); break;
+      case "bottom": shift(it, 0, y1 - it.maxY); break;
+      case "vcenter": shift(it, 0, (y0 + y1) / 2 - (it.minY + it.maxY) / 2); break;
+    }
+  }
+}
+
+/** Even gaps between images, keeping the first and last where they are. */
+export function distribute(items: ItemNode[], axis: "x" | "y") {
+  if (items.length < 3) return;
+  const lo = (it: ItemNode) => (axis === "x" ? it.minX : it.minY);
+  const size = (it: ItemNode) => (axis === "x" ? it.maxX - it.minX : it.maxY - it.minY);
+  const sorted = [...items].sort((a, b) => lo(a) + size(a) / 2 - (lo(b) + size(b) / 2));
+  const first = sorted[0];
+  const last = sorted[sorted.length - 1];
+  const span = lo(last) + size(last) - lo(first);
+  const total = sorted.reduce((a, it) => a + size(it), 0);
+  const gap = (span - total) / (sorted.length - 1);
+  let at = lo(first);
+  for (const it of sorted) {
+    const d = at - lo(it);
+    if (axis === "x") shift(it, d, 0);
+    else shift(it, 0, d);
+    at += size(it) + gap;
+  }
+}
+
+export type NormalizeBy = "height" | "width" | "area" | "longest";
+
+/** Give every image the same height, width, area or longest side (the
+ *  selection's median), each keeping its center. */
+export function normalize(items: ItemNode[], by: NormalizeBy) {
+  if (items.length < 2) return;
+  const measure = (it: ItemNode) =>
+    by === "height" ? it.wh : by === "width" ? it.ww : by === "area" ? it.ww * it.wh : Math.max(it.ww, it.wh);
+  const target = median(items.map(measure));
+  if (!target) return;
+  for (const it of items) {
+    const w =
+      by === "height" ? target * it.aspect
+      : by === "width" ? target
+      : by === "area" ? Math.sqrt(target * it.aspect)
+      : it.aspect >= 1 ? target : target * it.aspect;
+    const cx = it.wx + it.ww / 2;
+    const cy = it.wy + it.wh / 2;
+    setWorld(it, cx - w / 2, cy - w / it.aspect / 2, w);
+  }
+}

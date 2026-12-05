@@ -40,6 +40,17 @@ export interface SceneEvents {
   colorPicked(rgb: [number, number, number]): void;
   /** Cropping started or ended. */
   cropping(on: boolean): void;
+  /** Images dragged out of the window: start a drag to other apps. True if it started. */
+  dragOut(items: ItemNode[]): boolean;
+  /** The collapse arrow on a folder's name. */
+  toggleCollapse(path: string): void;
+}
+
+/** A virtual group as drawn: a frame around its members. */
+export interface VGroupView {
+  id: string;
+  name: string;
+  members: ItemNode[];
 }
 
 export type HierarchyStyle = import("../lib/prefs").FolderStyle;
@@ -85,6 +96,14 @@ export class Scene {
   private lastCloudLeft = -1;
   lastInput = 0;
   cropTool: CropTool;
+  /** Virtual groups (frames around chosen images, any folder). */
+  vgroups: VGroupView[] = [];
+  /** Canvas lock (personal): nothing moves; dragging pans. */
+  canvasLocked = false;
+  /** Called after each frame (notes follow the camera). */
+  afterDraw: (cam: Camera, view: { w: number; h: number }) => void = () => {};
+  /** Alignment guides while dragging (world coordinates). */
+  guides: { x: number[]; y: number[] } = { x: [], y: [] };
   /** Color picker on: the pointer samples what's on screen. */
   picking = false;
   pointer: { x: number; y: number } | null = null;
@@ -325,7 +344,10 @@ export class Scene {
     }
 
     const cropping = this.cropTool.active;
-    this.overlayLayer.draw(board, cam, { w: r.width, h: r.height }, cropping ? new Set() : this.selection, this.hierarchy, this.dropTarget);
+    this.overlayLayer.draw(board, cam, { w: r.width, h: r.height }, cropping ? new Set() : this.selection, this.hierarchy, this.dropTarget, {
+      locked: this.canvasLocked, guides: this.guides, vgroups: this.vgroups
+    });
+    this.afterDraw(cam, { w: r.width, h: r.height });
     if (cropping) this.cropTool.draw(cam);
     // The drawing buffer can only be read now, before the browser shows it.
     if (this.picking && this.pointer) {
@@ -361,6 +383,8 @@ export class Scene {
     }, { signal });
     host.addEventListener("dblclick", (e) => !onControl(e) && this.onDouble(e), { signal });
     host.addEventListener("click", (e) => {
+      const fold = (e.target as HTMLElement | null)?.closest?.("[data-collapse]") as HTMLElement | null;
+      if (fold) return this.events.toggleCollapse(fold.dataset.collapse ?? "");
       const open = (e.target as HTMLElement | null)?.closest?.("[data-open]") as HTMLElement | null;
       const it = open && this.board?.items.get(open.dataset.open ?? "");
       if (it) this.events.openFile(it);
@@ -413,6 +437,7 @@ export class Scene {
     if (!d) return false;
     this.drag = null;
     this.dropTarget = null;
+    this.guides = { x: [], y: [] };
     this.overlayLayer.marquee.hidden = true;
     const before = "before" in d ? d.before : null;
     if (before && this.board) applySnapshot(this.board, before);
@@ -433,10 +458,13 @@ export class Scene {
     if (g) this.fitGroup(g);
   }
 
-  /** Change the selection's layout as one undoable edit (flip, arrange, ...). */
-  transformSelection(fn: (items: ItemNode[]) => void) {
+  /** Change the selection's layout as one undoable edit (flip, arrange, ...).
+   *  Locked images (and everything, on a locked canvas) are left out unless
+   *  `includeLocked` (for changes that don't move anything: lock, opacity, gray). */
+  transformSelection(fn: (items: ItemNode[]) => void, includeLocked = false) {
     if (!this.board || !this.selection.size) return;
-    const items = [...this.selection];
+    const items = includeLocked ? [...this.selection] : [...this.selection].filter((it) => !it.locked && !this.canvasLocked);
+    if (!items.length) return;
     const before = beforeEdit(this.board, items);
     for (const it of items) freeze(it.group);
     layoutBoard(this.board);
@@ -481,6 +509,29 @@ export class Scene {
   /** Every image in grayscale: a personal view setting, never saved to the board. */
   setGrayAll(on: boolean) {
     this.renderer.grayAll = on;
+    this.invalidate();
+  }
+
+  setVGroups(v: VGroupView[]) {
+    this.vgroups = v;
+    this.invalidate();
+  }
+
+  /** Glide to a saved view: a world rectangle. */
+  goToRect(x: number, y: number, w: number, h: number) {
+    this.zoomedOn = null;
+    this.goTo(this.cameraFor(x, y, w, h, 0));
+  }
+
+  /** The world rectangle on screen now. */
+  viewRect() {
+    return { x: this.cam.x, y: this.cam.y, w: this.renderer.width / this.cam.zoom, h: this.renderer.height / this.cam.zoom };
+  }
+
+  setCanvasLocked(on: boolean) {
+    this.canvasLocked = on;
+    if (on) this.cancelDrag();
+    this.host.classList.toggle("locked", on);
     this.invalidate();
   }
 

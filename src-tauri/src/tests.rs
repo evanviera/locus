@@ -24,6 +24,7 @@ fn doc(device: &str, items: Vec<(&str, Rec)>) -> LayoutDoc {
         items: items.into_iter().map(|(k, r)| (k.to_string(), r)).collect(),
         groups: BTreeMap::new(),
         instances: BTreeMap::new(),
+        objects: BTreeMap::new(),
     }
 }
 
@@ -342,4 +343,29 @@ fn collected_images_get_safe_unused_names_and_undo_removes_only_them() {
     assert!(dir.path().join(&b).exists());
     collect::discard(dir.path(), &a, png.len() as u64).unwrap();
     assert!(!dir.path().join(&a).exists());
+}
+
+#[test]
+fn objects_merge_newest_wins_and_two_windows_never_lose_edits() {
+    let dir = tempfile::tempdir().unwrap();
+    // Two windows of one computer, each with edits the other hasn't seen.
+    let mut a = doc("me", vec![("x.jpg", rec(1, "me", json!({"x": 1})))]);
+    a.objects.insert("note1".into(), rec(2, "me", json!({"kind": "note", "text": "old"})));
+    let mut b = doc("me", vec![("y.jpg", rec(3, "me", json!({"x": 2})))]);
+    b.objects.insert("note1".into(), rec(4, "me", json!({"kind": "note", "text": "new"})));
+    b.objects.insert("view1".into(), rec(5, "me", json!({"kind": "view"})));
+    layout_store::save_own(dir.path(), &a).unwrap();
+    layout_store::save_own(dir.path(), &b).unwrap();
+    // The older window saves again: nothing the other one wrote is lost.
+    layout_store::save_own(dir.path(), &a).unwrap();
+    let own = layout_store::read_own(dir.path(), "me");
+    assert!(own.items.contains_key("x.jpg") && own.items.contains_key("y.jpg"));
+    assert_eq!(own.objects["note1"].data["text"], "new");
+
+    let mut c = doc("other", vec![]);
+    c.objects.insert("view1".into(), rec(6, "other", json!({"gone": true})));
+    layout_store::save_own(dir.path(), &c).unwrap();
+    let merged = layout_store::load(dir.path(), &[]);
+    assert_eq!(merged.objects.len(), 1, "a deleted object is left out");
+    assert_eq!(merged.objects["note1"].data["text"], "new");
 }

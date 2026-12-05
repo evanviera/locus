@@ -35,6 +35,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
+# Dragging images out of the window into other apps.
+tauri-plugin-drag = "2.1"
 
 [dev-dependencies]
 tempfile = "3"

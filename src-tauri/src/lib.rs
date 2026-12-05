@@ -16,13 +16,17 @@ mod tests;
 use layout_store::{LayoutDoc, MergedLayout};
 use scan::{DimCache, ScanResult};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
-use tauri::{http, AppHandle, Manager, State};
+use tauri::{http, AppHandle, Emitter, Manager, State, Webview};
 
 struct AppState {
-    root: Mutex<Option<PathBuf>>,
-    watcher: Mutex<Option<watch::BoardWatcher>>,
+    /// Each window shows its own board, by window label.
+    roots: Mutex<HashMap<String, PathBuf>>,
+    watchers: Mutex<HashMap<String, watch::BoardWatcher>>,
+    windows: AtomicU32,
     dims: DimCache,
     device: String,
     cache_dir: PathBuf,
@@ -40,8 +44,21 @@ struct BoardPayload {
     device: String,
 }
 
-fn current_root(state: &AppState) -> Result<PathBuf, String> {
-    state.root.lock().unwrap().clone().ok_or_else(|| "No folder is open".into())
+fn root_of(state: &AppState, label: &str) -> Result<PathBuf, String> {
+    state.roots.lock().unwrap().get(label).cloned().ok_or_else(|| "No folder is open".into())
+}
+
+/// The board folder open in the window that called.
+fn current_root(state: &AppState, webview: &Webview) -> Result<PathBuf, String> {
+    root_of(state, webview.label())
+}
+
+/// Tell other windows showing the same board that its layout changed.
+fn notify_siblings(app: &AppHandle, state: &AppState, me: &str, root: &Path) {
+    let others: Vec<String> = state.roots.lock().unwrap().iter().filter(|(l, r)| l.as_str() != me && r.as_path() == root).map(|(l, _)| l.clone()).collect();
+    for label in others {
+        let _ = app.emit_to(label.as_str(), "board:layout-changed", ());
+    }
 }
 
 fn device_id(config_dir: &Path) -> String {
@@ -87,55 +104,62 @@ async fn pick_folder() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
-async fn open_board(app: AppHandle, root: String) -> Result<BoardPayload, String> {
+async fn open_board(app: AppHandle, webview: Webview, root: String) -> Result<BoardPayload, String> {
     let root = PathBuf::from(root);
     if !root.is_dir() {
         return Err("That folder is no longer on disk".into());
     }
+    let label = webview.label().to_string();
     let state = app.state::<AppState>();
-    *state.root.lock().unwrap() = Some(root.clone());
+    state.roots.lock().unwrap().insert(label.clone(), root.clone());
     let own_file = layout_store::own_file(&root, &state.device);
-    let watcher = watch::start(app.clone(), root.clone(), own_file).ok();
-    *state.watcher.lock().unwrap() = watcher;
+    match watch::start(app.clone(), label.clone(), root.clone(), own_file) {
+        Ok(w) => state.watchers.lock().unwrap().insert(label, w),
+        Err(_) => state.watchers.lock().unwrap().remove(&label),
+    };
     let a = app.clone();
     blocking(move || load_board(&a.state::<AppState>(), &root)).await
 }
 
 #[tauri::command]
-async fn rescan(app: AppHandle) -> Result<BoardPayload, String> {
-    let root = current_root(&app.state::<AppState>())?;
+async fn rescan(app: AppHandle, webview: Webview) -> Result<BoardPayload, String> {
+    let root = current_root(&app.state::<AppState>(), &webview)?;
     let a = app.clone();
     blocking(move || load_board(&a.state::<AppState>(), &root)).await
 }
 
 #[tauri::command]
-fn save_layout(state: State<AppState>, own: LayoutDoc) -> Result<(), String> {
-    let root = current_root(&state)?;
+fn save_layout(app: AppHandle, webview: Webview, state: State<AppState>, own: LayoutDoc) -> Result<(), String> {
+    let root = current_root(&state, &webview)?;
     let mut own = own;
     own.device = state.device.clone();
     own.version = 1;
-    layout_store::save_own(&root, &own).map_err(|e| e.to_string())
+    layout_store::save_own(&root, &own).map_err(|e| e.to_string())?;
+    // The watcher ignores this computer's own file, so other windows on the
+    // same board hear about the change from here.
+    notify_siblings(&app, &state, webview.label(), &root);
+    Ok(())
 }
 
 #[tauri::command]
-async fn compact_layout(app: AppHandle) -> Result<(), String> {
-    let root = current_root(&app.state::<AppState>())?;
+async fn compact_layout(app: AppHandle, webview: Webview) -> Result<(), String> {
+    let root = current_root(&app.state::<AppState>(), &webview)?;
     blocking(move || layout_store::compact(&root).map_err(|e| e.to_string())).await?
 }
 
 #[tauri::command]
-fn move_image(state: State<AppState>, from: String, to_folder: String, copy: bool) -> Result<String, String> {
-    fsops::transfer(&current_root(&state)?, &from, &to_folder, copy)
+fn move_image(webview: Webview, state: State<AppState>, from: String, to_folder: String, copy: bool) -> Result<String, String> {
+    fsops::transfer(&current_root(&state, &webview)?, &from, &to_folder, copy)
 }
 
 #[tauri::command]
-fn rename_path(state: State<AppState>, path: String, name: String) -> Result<String, String> {
-    fsops::rename(&current_root(&state)?, &path, &name)
+fn rename_path(webview: Webview, state: State<AppState>, path: String, name: String) -> Result<String, String> {
+    fsops::rename(&current_root(&state, &webview)?, &path, &name)
 }
 
 #[tauri::command]
-fn import_files(state: State<AppState>, sources: Vec<String>, to_folder: String) -> Result<Vec<String>, String> {
-    fsops::import(&current_root(&state)?, &sources, &to_folder)
+fn import_files(webview: Webview, state: State<AppState>, sources: Vec<String>, to_folder: String) -> Result<Vec<String>, String> {
+    fsops::import(&current_root(&state, &webview)?, &sources, &to_folder)
 }
 
 /// The header value set by the frontend for a raw-bytes command (URI-encoded).
@@ -146,17 +170,17 @@ fn header(request: &tauri::ipc::Request, name: &str) -> String {
 /// Save pasted or dropped bytes (the body) as a new file. Headers:
 /// `x-folder` (board-relative folder) and `x-name` (suggested file name).
 #[tauri::command]
-fn import_bytes(state: State<AppState>, request: tauri::ipc::Request) -> Result<String, String> {
+fn import_bytes(webview: Webview, state: State<AppState>, request: tauri::ipc::Request) -> Result<String, String> {
     let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
         return Err("Expected the file's bytes".into());
     };
-    collect::save_bytes(&current_root(&state)?, &header(&request, "x-folder"), &header(&request, "x-name"), bytes)
+    collect::save_bytes(&current_root(&state, &webview)?, &header(&request, "x-folder"), &header(&request, "x-name"), bytes)
 }
 
 /// Download an image from the web into a folder. Returns its path.
 #[tauri::command]
-async fn import_url(app: AppHandle, url: String, to_folder: String, name: Option<String>) -> Result<String, String> {
-    let root = current_root(&app.state::<AppState>())?;
+async fn import_url(app: AppHandle, webview: Webview, url: String, to_folder: String, name: Option<String>) -> Result<String, String> {
+    let root = current_root(&app.state::<AppState>(), &webview)?;
     let bytes = collect::download(&url).await?;
     let suggested = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| collect::name_from_url(&url));
     blocking(move || collect::save_bytes(&root, &to_folder, &suggested, &bytes)).await?
@@ -164,19 +188,19 @@ async fn import_url(app: AppHandle, url: String, to_folder: String, name: Option
 
 /// Undo an import: remove the file it made while it is unchanged.
 #[tauri::command]
-fn discard_import(state: State<AppState>, path: String, size: u64) -> Result<(), String> {
-    collect::discard(&current_root(&state)?, &path, size)
+fn discard_import(webview: Webview, state: State<AppState>, path: String, size: u64) -> Result<(), String> {
+    collect::discard(&current_root(&state, &webview)?, &path, size)
 }
 
 #[tauri::command]
-fn create_folder(state: State<AppState>, parent: String, name: String) -> Result<String, String> {
-    fsops::create_folder(&current_root(&state)?, &parent, &name)
+fn create_folder(webview: Webview, state: State<AppState>, parent: String, name: String) -> Result<String, String> {
+    fsops::create_folder(&current_root(&state, &webview)?, &parent, &name)
 }
 
 /// Show a file or folder in Finder / Explorer, selected in its folder.
 #[tauri::command]
-fn reveal(state: State<AppState>, path: String) -> Result<(), String> {
-    let root = current_root(&state)?;
+fn reveal(webview: Webview, state: State<AppState>, path: String) -> Result<(), String> {
+    let root = current_root(&state, &webview)?;
     let target = fsops::inside(&root, &path)?;
     if !target.exists() {
         return Err(format!("{path} is no longer on disk"));
@@ -199,12 +223,55 @@ fn reveal(state: State<AppState>, path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn open_file(state: State<AppState>, path: String) -> Result<(), String> {
-    let target = fsops::inside(&current_root(&state)?, &path)?;
+fn open_file(webview: Webview, state: State<AppState>, path: String) -> Result<(), String> {
+    let target = fsops::inside(&current_root(&state, &webview)?, &path)?;
     if !target.exists() {
         return Err(format!("{path} is no longer on disk"));
     }
     open::that_detached(target).map_err(|e| e.to_string())
+}
+
+/// Ask where to save an exported PNG (the body) and write it. Header `x-name`
+/// is the suggested file name. Returns the saved path, or None if cancelled.
+#[tauri::command]
+async fn save_export(request: tauri::ipc::Request<'_>) -> Result<Option<String>, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected the image's bytes".into());
+    };
+    let bytes = bytes.clone();
+    let name = header(&request, "x-name");
+    blocking(move || {
+        let Some(path) = rfd::FileDialog::new().set_title("Export as PNG").set_file_name(&name).add_filter("PNG image", &["png"]).save_file() else {
+            return Ok(None);
+        };
+        std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+        Ok(Some(path.to_string_lossy().into_owned()))
+    })
+    .await?
+}
+
+/// Open another window, on a board folder or the start screen.
+#[tauri::command]
+fn new_window(app: AppHandle, state: State<AppState>, root: Option<String>) -> Result<(), String> {
+    let n = state.windows.fetch_add(1, Ordering::Relaxed) + 1;
+    let query = root.map(|r| format!("?open={}", percent_encode(&r))).unwrap_or_default();
+    tauri::WebviewWindowBuilder::new(&app, format!("board-{n}"), tauri::WebviewUrl::App(format!("index.html{query}").into()))
+        .title("Locus")
+        .inner_size(1280.0, 820.0)
+        .min_inner_size(900.0, 600.0)
+        .disable_drag_drop_handler()
+        .build()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
+fn percent_encode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -245,12 +312,12 @@ fn respond(status: u16, mime: &str, body: Vec<u8>, size: Option<(u32, u32)>) -> 
 
 /// `thumb://localhost/<tier>/<url-encoded relative path>` → tier and path.
 /// The frontend encodes "<tier>/<path>" as one URI component.
-fn parse_thumb(state: &AppState, uri_path: &str) -> Result<(thumbs::Tier, PathBuf, PathBuf), u16> {
+fn parse_thumb(state: &AppState, label: &str, uri_path: &str) -> Result<(thumbs::Tier, PathBuf, PathBuf), u16> {
     let decoded = percent_decode(uri_path);
     let trimmed = decoded.trim_start_matches('/');
     let (tier, rel) = trimmed.split_once('/').ok_or(400u16)?;
     let tier = thumbs::Tier::parse(tier).ok_or(404u16)?;
-    let root = current_root(state).map_err(|_| 404u16)?;
+    let root = root_of(state, label).map_err(|_| 404u16)?;
     let path = fsops::inside(&root, rel).map_err(|_| 403u16)?;
     Ok((tier, root, path))
 }
@@ -279,12 +346,14 @@ pub fn run() {
     let _ = rayon::ThreadPoolBuilder::new().panic_handler(|_| {}).build_global();
     tauri::Builder::default()
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_drag::init())
         .setup(|app| {
             let cache_dir = app.path().app_cache_dir()?.join("thumbs");
             let config_dir = app.path().app_config_dir()?;
             app.manage(AppState {
-                root: Mutex::new(None),
-                watcher: Mutex::new(None),
+                roots: Mutex::new(HashMap::new()),
+                watchers: Mutex::new(HashMap::new()),
+                windows: AtomicU32::new(0),
                 dims: DimCache::default(),
                 device: device_id(&config_dir),
                 cache_dir,
@@ -299,11 +368,19 @@ pub fn run() {
         })
         .menu(menu::build)
         .on_menu_event(|app, event| menu::forward(app, event.id().as_ref()))
+        .on_window_event(|window, event| {
+            // A closed window lets go of its board (and stops watching it).
+            if let tauri::WindowEvent::Destroyed = event {
+                let state = window.state::<AppState>();
+                state.roots.lock().unwrap().remove(window.label());
+                state.watchers.lock().unwrap().remove(window.label());
+            }
+        })
         .register_asynchronous_uri_scheme_protocol("thumb", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             let path = request.uri().path().to_string();
             let state = app.state::<AppState>();
-            match parse_thumb(&state, &path) {
+            match parse_thumb(&state, ctx.webview_label(), &path) {
                 Err(status) => responder.respond(respond(status, "text/plain", Vec::new(), None)),
                 Ok((tier, root, file)) => {
                     let cloud = thumbs::is_online_only(&file);
@@ -337,7 +414,9 @@ pub fn run() {
             create_folder,
             reveal,
             open_file,
-            restart_app
+            restart_app,
+            save_export,
+            new_window
         ])
         .run(tauri::generate_context!())
         .expect("error while running Locus");

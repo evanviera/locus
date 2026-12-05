@@ -20,6 +20,7 @@ import { useReferenceTools } from "./useReferenceTools.js";
 import { ColorPicker } from "./ColorPicker.js";
 import { CompactBar } from "./CompactBar.js";
 import { sourceOf } from "../lib/board.js";
+import { useBoardObjects } from "./useBoardObjects.js";
 
 interface Props {
   backend: Backend;
@@ -62,6 +63,9 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
   toolEvents.current = tools.events;
   const toolsRef = useRef(tools);
   toolsRef.current = tools;
+  const objs = useBoardObjects(sceneRef, hostRef, session, backend, setNotice);
+  const objsRef = useRef(objs);
+  objsRef.current = objs;
 
   const board = session.board;
   let imageCount = 0;
@@ -81,15 +85,19 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       sizesLearned: (items) => session.write(items, []),
       colorAt: (rgb, at) => toolEvents.current.colorAt(rgb, at),
       colorPicked: (rgb) => toolEvents.current.colorPicked(rgb),
-      cropping: (on) => toolEvents.current.cropping(on)
+      cropping: (on) => toolEvents.current.cropping(on),
+      dragOut: (items) => objsRef.current.dragOut(items),
+      toggleCollapse: (path) => objsRef.current.toggleCollapse(path)
     });
     sceneRef.current = scene;
     scene.setGrayAll(tools.grayAll);
     scene.hierarchy = folderStyleRef.current;
     if (!backend.native) (window as unknown as { __locus: unknown }).__locus = { session, scene };
     scene.setBoard(session.board, false);
+    const detach = objsRef.current.attach(scene, overlayRef.current!);
     session.onBoard = (b, keep) => {
       scene.setBoard(b, keep);
+      objsRef.current.refresh();
       setVersion((v) => v + 1);
     };
     session.onNotice = (text, undo) => setNotice({ text, undo });
@@ -104,6 +112,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       offLayout();
       window.removeEventListener("blur", onBlur);
       void session.flush();
+      detach();
       scene.dispose();
       sceneRef.current = null;
     };
@@ -220,13 +229,29 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       pickColor: () => tools.setPicking(true),
       onTop: tools.onTop,
       compact: tools.compact,
-      windowCommand: (cmd) => tools.command(cmd)
+      windowCommand: (cmd) => tools.command(cmd),
+      addNote: (at) => objs.addNote(at),
+      caption: (it) => objs.caption(it),
+      toggleLock: (items) => objs.toggleLock(items),
+      canvasLocked: objs.canvasLocked,
+      toggleCanvasLock: objs.toggleCanvasLock,
+      setOpacity: (v, items) => objs.setOpacity(v, items),
+      group: (items) => objs.group(items),
+      ungroup: (items) => objs.ungroup(items),
+      inGroup: (items) => objs.vgroupsOf(items).length > 0,
+      saveView: () => void objs.saveView(),
+      toggleCollapse: (g) => objs.toggleCollapse(g.path),
+      collapseAll: (on) => objs.collapseAll(on),
+      exportPng: (scope) => void objs.exportPng(scope),
+      newWindow: () => void backend.newWindow()
     };
   };
 
   function openMenu(target: ItemNode | GroupNode | null, at: { x: number; y: number }) {
     const a = actions();
-    const items = !target ? canvasMenu(a) : "img" in target ? itemMenu(a, target, sel()) : groupMenu(a, target);
+    const scene = sceneRef.current!;
+    const local = scene.local({ clientX: at.x, clientY: at.y });
+    const items = !target ? canvasMenu(a, scene.toWorld(local.x, local.y)) : "img" in target ? itemMenu(a, target, sel()) : groupMenu(a, target);
     setMenu({ ...at, items });
   }
 
@@ -235,6 +260,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       const scene = sceneRef.current;
       if (!scene) return;
       if (toolsRef.current.command(cmd)) return;
+      if (objsRef.current.command(cmd)) return;
       switch (cmd) {
         case "undo": return void session.undo();
         case "redo": return void session.redo();
@@ -263,6 +289,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       if (!scene || viewer || confirmReq || arrangeBoard.open) return;
       const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select");
       if (!typing && tools.key(e)) return;
+      if (!typing && objsRef.current.key(e)) return;
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); runCommand(e.shiftKey ? "redo" : "undo"); return; }
       if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); runCommand("find"); return; }
@@ -270,6 +297,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       if (mod && e.key === "\\") { e.preventDefault(); runCommand("sidebar"); return; }
       if (mod && e.key.toLowerCase() === "a" && !typing) { e.preventDefault(); scene.select(board.drawItems); return; }
       if (mod && e.key.toLowerCase() === "d" && !typing) { e.preventDefault(); tools.duplicate(); return; }
+      if (mod && !e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); void backend.newWindow(); return; }
       if (mod && e.shiftKey && !typing) {
         const k = e.key.toLowerCase();
         const cmd = k === "t" ? "on-top" : k === "m" ? "compact" : k === "f" ? "fit-window" : null;
@@ -363,7 +391,18 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         onClose={onClose}
       />}
       <div className="workspace">
-        {sidebar && !tools.compact && <Sidebar board={board} onPick={(g) => sceneRef.current?.fitGroup(g)} />}
+        {sidebar && !tools.compact && (
+          <Sidebar
+            board={board}
+            onPick={(g) => sceneRef.current?.fitGroup(g)}
+            views={objs.views}
+            onView={objs.goView}
+            onRenameView={(id) => void objs.renameView(id)}
+            onDeleteView={objs.deleteView}
+            onSaveView={() => void objs.saveView()}
+            onToggleCollapse={(g) => objs.toggleCollapse(g.path)}
+          />
+        )}
         <div className={tools.collecting ? "canvas-host collecting" : "canvas-host"} ref={hostRef} data-testid="canvas">
           <canvas ref={canvasRef} />
           <div className="overlay" ref={overlayRef} />
@@ -373,6 +412,12 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
             </div>
           )}
           {selected > 1 && !tools.picking && !tools.cropping && <div className="selection-count">{selected} selected</div>}
+          {objs.canvasLocked && (
+            <div className="lock-chip" data-canvas-control>
+              <span>Canvas locked</span>
+              <button className="btn small" onClick={objs.toggleCanvasLock}>Unlock <kbd>⇧L</kbd></button>
+            </div>
+          )}
           {tools.compact && (
             <CompactBar onTop={tools.onTop} onToggleTop={() => tools.command("on-top")} onFitWindow={() => tools.command("fit-window")} onExit={() => tools.command("compact")} />
           )}

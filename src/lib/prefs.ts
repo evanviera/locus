@@ -61,5 +61,10 @@ export const viewPrefs = {
   grayAll: () => read<boolean>("locus:gray-all", false),
   setGrayAll: (v: boolean) => write("locus:gray-all", v),
   onTop: () => read<boolean>("locus:on-top", false),
-  setOnTop: (v: boolean) => write("locus:on-top", v)
+  setOnTop: (v: boolean) => write("locus:on-top", v),
+  /** Per board (by its folder): canvas lock and collapsed folders. */
+  canvasLocked: (root: string) => read<boolean>(`locus:locked:${root}`, false),
+  setCanvasLocked: (root: string, v: boolean) => write(`locus:locked:${root}`, v),
+  collapsed: (root: string) => new Set(read<string[]>(`locus:collapsed:${root}`, [])),
+  setCollapsed: (root: string, v: Set<string>) => write(`locus:collapsed:${root}`, [...v])
 };

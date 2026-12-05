@@ -1,5 +1,6 @@
 import { type Board, type GroupNode, type ItemNode, ROW_H, isFile, sourceOf, sourcesOf } from "../lib/board.js";
 import type { MenuEntry, MenuItem } from "./ContextMenu";
+import { type AlignEdge, type NormalizeBy, alignItems, distribute, normalize } from "../lib/arrange.js";
 
 // The right-click menus: on images and files, on a folder group (its name or
 // frame), and on empty canvas. Anything that changes files on disk asks first
@@ -46,6 +47,21 @@ export interface MenuActions {
   onTop: boolean;
   compact: boolean;
   windowCommand(cmd: "on-top" | "compact" | "fit-window"): void;
+  /** Notes, locks, virtual groups, views, folders and export. */
+  addNote(at?: { x: number; y: number }): void;
+  caption(it: ItemNode): void;
+  toggleLock(items: ItemNode[]): void;
+  canvasLocked: boolean;
+  toggleCanvasLock(): void;
+  setOpacity(v: number, items: ItemNode[]): void;
+  group(items: ItemNode[]): void;
+  ungroup(items: ItemNode[]): void;
+  inGroup(items: ItemNode[]): boolean;
+  saveView(): void;
+  toggleCollapse(g: GroupNode): void;
+  collapseAll(on: boolean): void;
+  exportPng(scope: "board" | "selection" | GroupNode): void;
+  newWindow(): void;
 }
 
 const MOD = (mac: boolean) => (mac ? "⌘" : "Ctrl+");
@@ -126,8 +142,26 @@ export function itemMenu(a: MenuActions, target: ItemNode, items: ItemNode[]): M
       ? []
       : [
           { label: "Arrange in rows", hint: "A", run: a.arrange },
-          { label: "Make the same size", run: a.sameSize }
+          { label: "Align and distribute", submenu: alignMenu(a) },
+          { label: "Make the same", submenu: normalizeMenu(a) }
         ])
+  ];
+  const locked = items.every((it) => it.locked);
+  const layer: MenuEntry[] = [
+    ...(one ? [{ label: "Add caption", run: () => a.caption(target) }] : []),
+    { label: locked ? "Unlock" : "Lock in place", hint: "L", run: () => a.toggleLock(items) },
+    ...(pics.length
+      ? [{
+          label: "Opacity",
+          submenu: [1, 0.75, 0.5, 0.25].map((v) => ({
+            label: `${Math.round(v * 100)}%${pics.every((it) => Math.abs(it.opacity - v) < 0.01) ? "  ✓" : ""}`,
+            run: () => a.setOpacity(v, pics)
+          }))
+        }]
+      : []),
+    ...(one ? [] : [{ label: "Group", hint: `${MOD(a.isMac)}G`, run: () => a.group(items) }]),
+    ...(a.inGroup(items) ? [{ label: "Ungroup", hint: `⇧${MOD(a.isMac)}G`, run: () => a.ungroup(items) }] : []),
+    { label: one ? "Export as PNG…" : `Export ${items.length} as PNG…`, run: () => a.exportPng("selection") }
   ];
   const g = target.group;
   const folder: MenuEntry[] = [
@@ -135,13 +169,31 @@ export function itemMenu(a: MenuActions, target: ItemNode, items: ItemNode[]): M
     { label: `Tidy “${g.name}” into rows`, disabled: g.mode === "auto", run: () => a.tidy(g) }
   ];
   const studyPart: MenuEntry[] = study.length ? [...study, "-"] : [];
-  return [...open, "-", ...studyPart, ...clip, "-", ...disk, "-", ...arrange, "-", ...folder];
+  return [...open, "-", ...studyPart, ...layer, "-", ...clip, "-", ...disk, "-", ...arrange, "-", ...folder];
+}
+
+function alignMenu(a: MenuActions): MenuEntry[] {
+  const al = (label: string, edge: AlignEdge): MenuEntry => ({ label, run: () => a.transform((xs) => alignItems(xs, edge)) });
+  return [
+    al("Align left edges", "left"), al("Align centers", "hcenter"), al("Align right edges", "right"),
+    "-",
+    al("Align top edges", "top"), al("Align middles", "vcenter"), al("Align bottom edges", "bottom"),
+    "-",
+    { label: "Distribute horizontally", run: () => a.transform((xs) => distribute(xs, "x")) },
+    { label: "Distribute vertically", run: () => a.transform((xs) => distribute(xs, "y")) }
+  ];
+}
+
+function normalizeMenu(a: MenuActions): MenuEntry[] {
+  const n = (label: string, by: NormalizeBy): MenuEntry => ({ label, run: () => a.transform((xs) => normalize(xs, by)) });
+  return [n("Height", "height"), n("Width", "width"), n("Area", "area"), n("Longest side", "longest")];
 }
 
 /** Right-click on a folder's name or frame. */
 export function groupMenu(a: MenuActions, g: GroupNode): MenuEntry[] {
   return [
     { label: "Fit folder", run: () => a.fitGroup(g) },
+    { label: g.collapsed ? "Expand folder" : "Collapse folder", disabled: !g.items.length, run: () => a.toggleCollapse(g) },
     { label: "Select everything in it", run: () => a.select(g.items) },
     { label: "Tidy into rows", disabled: g.mode === "auto", run: () => a.tidy(g) },
     { label: "Arrange folder…", run: () => a.arrangeFolder(g) },
@@ -149,17 +201,25 @@ export function groupMenu(a: MenuActions, g: GroupNode): MenuEntry[] {
     { label: finder(a.isMac), run: () => a.reveal(g.path) },
     { label: "Copy path", run: () => a.copyText(a.fullPath(g.path), "Path") },
     { label: "Rename folder…", disabled: !g.path, run: () => a.renameFolder(g) },
-    { label: "New folder inside…", run: () => a.newFolder(g) }
+    { label: "New folder inside…", run: () => a.newFolder(g) },
+    "-",
+    { label: "Export folder as PNG…", disabled: !g.items.length || !!g.collapsed, run: () => a.exportPng(g) }
   ];
 }
 
 /** Right-click on empty canvas. */
-export function canvasMenu(a: MenuActions): MenuEntry[] {
+export function canvasMenu(a: MenuActions, at?: { x: number; y: number }): MenuEntry[] {
   const all = a.board.drawItems;
+  const anyCollapsed = a.board.drawGroups.some((g) => g.collapsed);
   return [
+    { label: "Add note here", hint: "N", run: () => a.addNote(at) },
+    { label: "Save view…", run: a.saveView },
+    "-",
     { label: "Fit board", hint: `${MOD(a.isMac)}0`, run: a.fitBoard },
     { label: "Select all", hint: `${MOD(a.isMac)}A`, disabled: !all.length, run: () => a.select(all) },
     { label: "Arrange board…", disabled: !a.board.drawGroups.length, run: a.arrangeBoard },
+    { label: anyCollapsed ? "Expand all folders" : "Collapse all folders", run: () => a.collapseAll(!anyCollapsed) },
+    { label: a.canvasLocked ? "Unlock canvas" : "Lock canvas", hint: "⇧L", run: a.toggleCanvasLock },
     "-",
     { label: a.grayAll ? "Show canvas in color" : "Grayscale canvas", hint: "⇧G", run: a.toggleGrayAll },
     { label: "Pick a color", hint: "I", run: a.pickColor },
@@ -168,7 +228,10 @@ export function canvasMenu(a: MenuActions): MenuEntry[] {
     "-",
     { label: "New folder…", run: () => a.newFolder({ path: "", name: a.board.rootName }) },
     { label: "Show board folder", run: () => a.reveal("") },
-    { label: "Rescan folder", hint: `${MOD(a.isMac)}R`, run: a.rescan }
+    { label: "Rescan folder", hint: `${MOD(a.isMac)}R`, run: a.rescan },
+    "-",
+    { label: "Export board as PNG…", disabled: !all.length, run: () => a.exportPng("board") },
+    { label: "New window", hint: `${MOD(a.isMac)}N`, run: a.newWindow }
   ];
 }
 

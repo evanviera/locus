@@ -90,16 +90,16 @@ Built Dec 5 2026 (PR on branch `claude/project-thread-yqqkzu`), not released yet
 - [x] Color picker
 
 ### Milestone 2: mature reference boards
-- [ ] Text notes and captions
-- [ ] Virtual groups
-- [ ] Canvas and image locking
-- [ ] Alignment and normalization tools
-- [ ] Drag images into external applications
-- [ ] Multiple windows
-- [ ] Saved canvas views
-- [ ] Image opacity
-- [ ] Collapse folders
-- [ ] Board and selection export
+- [x] Text notes and captions
+- [x] Virtual groups
+- [x] Canvas and image locking
+- [x] Alignment and normalization tools
+- [x] Drag images into external applications
+- [x] Multiple windows
+- [x] Saved canvas views
+- [x] Image opacity
+- [x] Collapse folders
+- [x] Board and selection export
 
 ### Milestone 3: professional artist workflows
 - [ ] Drawing and markup
