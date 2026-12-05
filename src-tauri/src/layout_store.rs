@@ -13,6 +13,10 @@
 //!
 //! The record body is opaque here (the frontend owns its shape); this module
 //! only reads `t`, `by` and the identity fields used to follow moved files.
+//!
+//! Three maps: `items` (a file's own place on the canvas, keyed by its path),
+//! `groups` (folder groups, keyed by folder path) and `instances` (extra canvas
+//! instances of a file, keyed by their own id, each naming its file in `src`).
 
 use crate::scan::{ImageEntry, BOARD_DIR};
 use serde::{Deserialize, Serialize};
@@ -54,6 +58,8 @@ pub struct LayoutDoc {
     pub items: BTreeMap<String, Rec>,
     #[serde(default)]
     pub groups: BTreeMap<String, Rec>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub instances: BTreeMap<String, Rec>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -70,6 +76,8 @@ pub struct MergedLayout {
     /// Item records keyed by the image's current path.
     pub items: BTreeMap<String, Rec>,
     pub groups: BTreeMap<String, Rec>,
+    /// Extra canvas instances whose file is on disk, keyed by instance id.
+    pub instances: BTreeMap<String, Rec>,
     /// Records whose image is not on disk (kept so a returning drive restores them).
     pub missing: BTreeMap<String, Rec>,
     /// Images recognized at a new path since the layout was written.
@@ -135,9 +143,18 @@ pub fn read_all(root: &Path) -> Vec<LayoutDoc> {
     docs
 }
 
-pub fn merge(docs: Vec<LayoutDoc>) -> (u64, BTreeMap<String, Rec>, BTreeMap<String, Rec>, usize) {
+pub struct Merged {
+    pub clock: u64,
+    pub items: BTreeMap<String, Rec>,
+    pub groups: BTreeMap<String, Rec>,
+    pub instances: BTreeMap<String, Rec>,
+    pub people: usize,
+}
+
+pub fn merge(docs: Vec<LayoutDoc>) -> Merged {
     let mut items = BTreeMap::new();
     let mut groups = BTreeMap::new();
+    let mut instances = BTreeMap::new();
     let mut clock = 0;
     let mut devices = HashSet::new();
     for doc in docs {
@@ -145,13 +162,14 @@ pub fn merge(docs: Vec<LayoutDoc>) -> (u64, BTreeMap<String, Rec>, BTreeMap<Stri
         if !doc.device.is_empty() {
             devices.insert(doc.device.clone());
         }
-        for r in doc.items.values().chain(doc.groups.values()) {
+        for r in doc.items.values().chain(doc.groups.values()).chain(doc.instances.values()) {
             clock = clock.max(r.t);
         }
         merge_into(&mut items, doc.items);
         merge_into(&mut groups, doc.groups);
+        merge_into(&mut instances, doc.instances);
     }
-    (clock, items, groups, devices.len())
+    Merged { clock, items, groups, instances, people: devices.len() }
 }
 
 fn folder_of(path: &str) -> &str {
@@ -226,10 +244,54 @@ pub fn reconcile(
     (kept, missing, moved)
 }
 
+/// Follow the files behind extra instances. An instance whose file is gone
+/// is matched like an item record (by the move list, then file id, then name
+/// and size), except that several instances may share one file. Instances
+/// whose file can't be found are left out (they stay in the layout files, so
+/// they come back with the file). One found in another folder is flagged
+/// `moved` so the canvas places it in its new group.
+pub fn reconcile_instances(instances: BTreeMap<String, Rec>, images: &[ImageEntry], moved: &[Moved]) -> BTreeMap<String, Rec> {
+    let by_path: HashMap<&str, &ImageEntry> = images.iter().map(|i| (i.path.as_str(), i)).collect();
+    let mut by_id: HashMap<&str, &ImageEntry> = HashMap::new();
+    let mut by_name_size: HashMap<(&str, u64), &ImageEntry> = HashMap::new();
+    for img in images {
+        if let Some(id) = img.file_id.as_deref() {
+            by_id.insert(id, img);
+        }
+        by_name_size.entry((img.name.as_str(), img.size)).or_insert(img);
+    }
+    let moves: HashMap<&str, &str> = moved.iter().map(|m| (m.from.as_str(), m.to.as_str())).collect();
+    let mut kept = BTreeMap::new();
+    for (id, mut rec) in instances {
+        if rec.data.get("gone").and_then(|v| v.as_bool()).unwrap_or(false) {
+            continue;
+        }
+        let Some(src) = rec.str_field("src").map(str::to_string) else { continue };
+        if by_path.contains_key(src.as_str()) {
+            kept.insert(id, rec);
+            continue;
+        }
+        let found = moves
+            .get(src.as_str())
+            .and_then(|to| by_path.get(to).copied())
+            .or_else(|| rec.str_field("fileId").and_then(|f| by_id.get(f).copied()))
+            .or_else(|| by_name_size.get(&(rec.str_field("name")?, rec.u64_field("size")?)).copied());
+        if let Some(img) = found {
+            if folder_of(&src) != img.folder {
+                rec.data.insert("moved".into(), Value::Bool(true));
+            }
+            rec.data.insert("src".into(), Value::String(img.path.clone()));
+            kept.insert(id, rec);
+        }
+    }
+    kept
+}
+
 pub fn load(root: &Path, images: &[ImageEntry]) -> MergedLayout {
-    let (clock, items, groups, people) = merge(read_all(root));
-    let (items, missing, moved) = reconcile(items, images);
-    MergedLayout { clock, items, groups, missing, moved, people }
+    let m = merge(read_all(root));
+    let (items, missing, moved) = reconcile(m.items, images);
+    let instances = reconcile_instances(m.instances, images, &moved);
+    MergedLayout { clock: m.clock, items, groups: m.groups, instances, missing, moved, people: m.people }
 }
 
 /// Write this computer's own edits. `doc` holds every record this device has
@@ -243,8 +305,8 @@ pub fn save_own(root: &Path, doc: &LayoutDoc) -> std::io::Result<()> {
 /// another computer may still be syncing an older snapshot. Instead,
 /// [`trim_own`] later drops only records the snapshot on disk already holds.
 pub fn compact(root: &Path) -> std::io::Result<()> {
-    let (clock, items, groups, _) = merge(read_all(root));
-    let snapshot = LayoutDoc { version: 1, device: String::new(), clock, items, groups };
+    let m = merge(read_all(root));
+    let snapshot = LayoutDoc { version: 1, device: String::new(), clock: m.clock, items: m.items, groups: m.groups, instances: m.instances };
     let bytes = serde_json::to_vec(&snapshot).map_err(std::io::Error::other)?;
     write_atomic(&board_dir(root).join("board.json"), &bytes)
 }
@@ -257,6 +319,7 @@ pub fn trim_own(root: &Path, mut own: LayoutDoc) -> LayoutDoc {
     };
     own.items.retain(|k, r| snap.items.get(k) != Some(r));
     own.groups.retain(|k, r| snap.groups.get(k) != Some(r));
+    own.instances.retain(|k, r| snap.instances.get(k) != Some(r));
     own
 }
 

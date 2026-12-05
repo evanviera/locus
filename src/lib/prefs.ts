@@ -55,3 +55,11 @@ export function applyTheme(t: Theme) {
   if (t === "dark") document.documentElement.removeAttribute("data-theme");
   else document.documentElement.setAttribute("data-theme", t);
 }
+
+/** Personal view settings: this computer only, never written to the board. */
+export const viewPrefs = {
+  grayAll: () => read<boolean>("locus:gray-all", false),
+  setGrayAll: (v: boolean) => write("locus:gray-all", v),
+  onTop: () => read<boolean>("locus:on-top", false),
+  setOnTop: (v: boolean) => write("locus:on-top", v)
+};

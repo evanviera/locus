@@ -41,7 +41,7 @@ export class Overlay {
       }
     }
     for (const [it, tile] of this.tiles) {
-      if (board.items.get(it.path) !== it) {
+      if (board.items.get(it.key) !== it) {
         tile.remove();
         this.tiles.delete(it);
       }

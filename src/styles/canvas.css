@@ -70,7 +70,7 @@
   left: 0;
   border: 1px solid var(--ui-accent);
   border-radius: 2px;
-  transform-origin: 0 0;
+  transform-origin: 50% 50%; /* images turn about their center */
 }
 
 /* Several selected: each keeps a faint outline, the frame shows the handles. */
@@ -120,7 +120,7 @@
   justify-content: space-between;
   padding: var(--ui-space-4);
   overflow: hidden;
-  transform-origin: 0 0;
+  transform-origin: 50% 50%; /* images turn about their center */
 }
 
 .file-ext {

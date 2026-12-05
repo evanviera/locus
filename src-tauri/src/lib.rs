@@ -2,6 +2,7 @@
 //! This file holds app setup, the `thumb://` protocol and the IPC commands.
 //! Subsystems live in their own modules.
 
+mod collect;
 mod fsops;
 mod layout_store;
 mod menu;
@@ -137,6 +138,36 @@ fn import_files(state: State<AppState>, sources: Vec<String>, to_folder: String)
     fsops::import(&current_root(&state)?, &sources, &to_folder)
 }
 
+/// The header value set by the frontend for a raw-bytes command (URI-encoded).
+fn header(request: &tauri::ipc::Request, name: &str) -> String {
+    request.headers().get(name).and_then(|v| v.to_str().ok()).map(percent_decode).unwrap_or_default()
+}
+
+/// Save pasted or dropped bytes (the body) as a new file. Headers:
+/// `x-folder` (board-relative folder) and `x-name` (suggested file name).
+#[tauri::command]
+fn import_bytes(state: State<AppState>, request: tauri::ipc::Request) -> Result<String, String> {
+    let tauri::ipc::InvokeBody::Raw(bytes) = request.body() else {
+        return Err("Expected the file's bytes".into());
+    };
+    collect::save_bytes(&current_root(&state)?, &header(&request, "x-folder"), &header(&request, "x-name"), bytes)
+}
+
+/// Download an image from the web into a folder. Returns its path.
+#[tauri::command]
+async fn import_url(app: AppHandle, url: String, to_folder: String, name: Option<String>) -> Result<String, String> {
+    let root = current_root(&app.state::<AppState>())?;
+    let bytes = collect::download(&url).await?;
+    let suggested = name.filter(|n| !n.trim().is_empty()).unwrap_or_else(|| collect::name_from_url(&url));
+    blocking(move || collect::save_bytes(&root, &to_folder, &suggested, &bytes)).await?
+}
+
+/// Undo an import: remove the file it made while it is unchanged.
+#[tauri::command]
+fn discard_import(state: State<AppState>, path: String, size: u64) -> Result<(), String> {
+    collect::discard(&current_root(&state)?, &path, size)
+}
+
 #[tauri::command]
 fn create_folder(state: State<AppState>, parent: String, name: String) -> Result<String, String> {
     fsops::create_folder(&current_root(&state)?, &parent, &name)
@@ -181,7 +212,7 @@ fn restart_app(app: AppHandle) {
     app.restart();
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let bytes = s.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -300,6 +331,9 @@ pub fn run() {
             move_image,
             rename_path,
             import_files,
+            import_bytes,
+            import_url,
+            discard_import,
             create_folder,
             reveal,
             open_file,

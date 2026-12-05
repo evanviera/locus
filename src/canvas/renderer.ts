@@ -14,6 +14,8 @@ export const MODE_SOLID = 0;
 export const MODE_ATLAS = 1;
 export const MODE_SINGLE = 2;
 export const MODE_DOT = 3;
+/** Added to an image's mode to draw it in grayscale. */
+export const GRAY = 8;
 
 const STRIDE = 17; // floats per instance
 
@@ -56,6 +58,7 @@ precision highp float;
 precision highp sampler2DArray;
 uniform sampler2DArray uAtlas;
 uniform sampler2D uSingle;
+uniform float uGray;  // 1: every image in grayscale (a personal view setting)
 in vec2 vUv;
 in vec2 vLocal;
 in vec2 vHalf;
@@ -69,16 +72,23 @@ float roundBox(vec2 p, vec2 b, float r) {
   return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
 }
 void main() {
-  if (vMode > 2.5) {
+  float mode = vMode;
+  bool gray = mode > 7.5;
+  if (gray) mode -= 8.0;
+  if (mode > 2.5) {
     float d = length(vLocal) - vHalf.x;
     float aa = fwidth(d);
     outColor = vec4(vColor.rgb, vColor.a * (1.0 - smoothstep(-aa, aa, d)));
     return;
   }
   vec4 c;
-  if (vMode < 0.5) c = vColor;
-  else if (vMode < 1.5) c = texture(uAtlas, vec3(vUv, vLayer)) * vec4(1.0, 1.0, 1.0, vColor.a);
+  if (mode < 0.5) c = vColor;
+  else if (mode < 1.5) c = texture(uAtlas, vec3(vUv, vLayer)) * vec4(1.0, 1.0, 1.0, vColor.a);
   else c = texture(uSingle, vUv) * vec4(1.0, 1.0, 1.0, vColor.a);
+  if (mode > 0.5 && (gray || uGray > 0.5)) {
+    // Rec. 709 luma: a value check, as painters use it.
+    c.rgb = vec3(dot(c.rgb, vec3(0.2126, 0.7152, 0.0722)));
+  }
   if (vRadius > 0.0) {
     float d = roundBox(vLocal, vHalf, vRadius);
     float aa = fwidth(d);
@@ -107,6 +117,9 @@ export class Renderer {
   private runs: { start: number; tex: WebGLTexture | null }[] = [];
   private uView: WebGLUniformLocation;
   private uCam: WebGLUniformLocation;
+  private uGray: WebGLUniformLocation;
+  /** Draw every image in grayscale. */
+  grayAll = false;
   private emptyTex: WebGLTexture;
   atlasTex: WebGLTexture | null = null;
   width = 1;
@@ -126,6 +139,7 @@ export class Renderer {
     this.program = p;
     this.uView = gl.getUniformLocation(p, "uView")!;
     this.uCam = gl.getUniformLocation(p, "uCam")!;
+    this.uGray = gl.getUniformLocation(p, "uGray")!;
     gl.useProgram(p);
     gl.uniform1i(gl.getUniformLocation(p, "uAtlas"), 0);
     gl.uniform1i(gl.getUniformLocation(p, "uSingle"), 1);
@@ -184,7 +198,7 @@ export class Renderer {
       bigger.set(this.data);
       this.data = bigger;
     }
-    const runTex = mode === MODE_SINGLE ? tex : null;
+    const runTex = mode % GRAY === MODE_SINGLE ? tex : null;
     const last = this.runs[this.runs.length - 1];
     if (!last || last.tex !== runTex) this.runs.push({ start: this.count, tex: runTex });
     const d = this.data;
@@ -207,6 +221,7 @@ export class Renderer {
     gl.useProgram(this.program);
     gl.uniform2f(this.uView, this.width, this.height);
     gl.uniform3f(this.uCam, cam.x, cam.y, cam.zoom);
+    gl.uniform1f(this.uGray, this.grayAll ? 1 : 0);
     gl.bindVertexArray(this.vao);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuf);
     gl.bufferData(gl.ARRAY_BUFFER, this.data.subarray(0, this.count * STRIDE), gl.STREAM_DRAW);
@@ -222,6 +237,19 @@ export class Renderer {
       gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, end - run.start);
       this.drawCalls += 1;
     });
+  }
+
+  /** The color on screen at a point (css px from the top-left), as 0-255
+   *  RGB. Call right after `flush`, in the same task: the drawing buffer is
+   *  only readable until the browser shows it. */
+  readPixel(x: number, y: number): [number, number, number] | null {
+    const gl = this.gl;
+    const px = Math.floor(x * this.dpr);
+    const py = this.canvas.height - 1 - Math.floor(y * this.dpr);
+    if (px < 0 || py < 0 || px >= this.canvas.width || py >= this.canvas.height) return null;
+    const out = new Uint8Array(4);
+    gl.readPixels(px, py, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, out);
+    return [out[0], out[1], out[2]];
   }
 
   private bindOffset(start: number) {

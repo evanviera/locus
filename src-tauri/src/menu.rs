@@ -63,6 +63,22 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &item(app, "locus:find", "Find…", Some("CmdOrCtrl+F"))?,
         ],
     )?;
+    // Single-letter shortcuts (C, G, I) are handled by the canvas, not the
+    // menu: a menu accelerator would fire while typing in the search box.
+    let image_menu = Submenu::with_items(
+        app,
+        "Image",
+        true,
+        &[
+            &item(app, "locus:crop", "Crop", None)?,
+            &item(app, "locus:reset-crop", "Reset Crop", None)?,
+            &item(app, "locus:duplicate", "Duplicate on Canvas", Some("CmdOrCtrl+D"))?,
+            &item(app, "locus:remove-instance", "Remove Duplicate from Canvas", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item(app, "locus:gray", "Grayscale", None)?,
+            &item(app, "locus:pick-color", "Pick Color", None)?,
+        ],
+    )?;
     let view_menu = Submenu::with_items(
         app,
         "View",
@@ -70,6 +86,12 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         &[
             &item(app, "locus:fit", "Fit Board", Some("CmdOrCtrl+0"))?,
             &item(app, "locus:sidebar", "Toggle Folders", Some("CmdOrCtrl+\\"))?,
+            &PredefinedMenuItem::separator(app)?,
+            &item(app, "locus:gray-all", "Grayscale Canvas", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item(app, "locus:on-top", "Always on Top", Some("CmdOrCtrl+Shift+T"))?,
+            &item(app, "locus:compact", "Compact Reference Mode", Some("CmdOrCtrl+Shift+M"))?,
+            &item(app, "locus:fit-window", "Fit Window to Selection", Some("CmdOrCtrl+Shift+F"))?,
             &PredefinedMenuItem::separator(app)?,
             &item(app, "locus:theme", "Next Theme", None)?,
             &PredefinedMenuItem::fullscreen(app, None)?,
@@ -81,7 +103,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         true,
         &[&PredefinedMenuItem::minimize(app, None)?, &PredefinedMenuItem::maximize(app, None)?],
     )?;
-    Menu::with_items(app, &[&app_menu, &file_menu, &edit_menu, &view_menu, &window_menu])
+    Menu::with_items(app, &[&app_menu, &file_menu, &edit_menu, &image_menu, &view_menu, &window_menu])
 }
 
 pub fn forward(app: &AppHandle, id: &str) {
