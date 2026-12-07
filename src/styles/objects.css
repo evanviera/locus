@@ -343,3 +343,32 @@
   outline: none;
   box-shadow: var(--ui-focus);
 }
+
+/* ---------- GIFs and videos playing in place ---------- */
+
+.players {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.player {
+  position: absolute;
+  overflow: hidden;
+  border-radius: 2px;
+  transform-origin: 50% 50%;
+}
+
+.player > img,
+.player > video {
+  position: absolute;
+  display: block;
+  max-width: none;
+  object-fit: fill;
+  opacity: 0;
+}
+
+.player > .ready {
+  opacity: 1;
+}

@@ -32,6 +32,8 @@ export interface Backend {
   /** A thumbnail; reading an online-only file makes the sync app download it. */
   loadThumb(path: string, tier: Tier): Promise<LoadedThumb>;
   thumbUrl(path: string, tier: Tier): string;
+  /** Where the webview can read a board file itself (GIFs and videos play from it). */
+  mediaUrl(root: string, path: string): Promise<string | null>;
   /** Ask where to save an exported PNG and write it; the saved path, or null if cancelled. */
   saveExport(name: string, bytes: Uint8Array): Promise<string | null>;
   /** Start dragging files (full paths) out to another app. False where that isn't possible. */
@@ -70,6 +72,7 @@ async function tauriBackend(): Promise<Backend> {
     reveal: (path) => invoke("reveal", { path }),
     openFile: (path) => invoke("open_file", { path }),
     thumbUrl: url,
+    mediaUrl: async (root, path) => convertFileSrc(`${root.replace(/[\\/]+$/, "")}/${path}`),
     saveExport: (name, bytes) => invoke("save_export", bytes, { headers: { "x-name": encodeURIComponent(name) } }),
     async dragOut(paths, icon) {
       const { startDrag } = await import("@crabnebula/tauri-plugin-drag");

@@ -274,3 +274,35 @@ test("importing a PureRef board makes a folder per group and keeps the layout", 
   expect(left).toBe(0);
   await expect(page.locator(".marks path.mark")).toHaveCount(0);
 });
+
+test("GIFs and videos play in place, and K pauses them", async ({ page }) => {
+  await page.goto("/?n=120&media=1");
+  await expect(page.getByText("122 images")).toBeVisible();
+  await page.waitForFunction(() => "__locus" in window);
+  const show = (key: string) =>
+    page.evaluate((k) => {
+      const { scene, session } = (window as unknown as { __locus: Hook }).__locus;
+      scene.fitItems([session.board.items.get(k)!]);
+    }, key);
+  await show("Mood/loop.gif");
+  const gif = page.locator('.player[data-play="Mood/loop.gif"] img.ready');
+  await expect(gif).toBeVisible();
+  // Same place and size as the picture on the canvas.
+  await page.waitForTimeout(500);
+  const box = (await gif.locator("..").boundingBox())!;
+  const want = await screenRect(page, "Mood/loop.gif");
+  expect(box.width).toBeGreaterThan(200);
+  for (const k of ["x", "y", "width", "height"] as const) expect(Math.abs(box[k] - want[k === "width" ? "w" : k === "height" ? "h" : k])).toBeLessThan(2);
+
+  await show("Storyboards/Seq 010/animatic_v3.mp4");
+  await expect(page.locator('.player[data-play="Storyboards/Seq 010/animatic_v3.mp4"] video.ready')).toBeAttached({ timeout: 10_000 });
+  const t0 = await page.locator(".player video").evaluate((v: HTMLVideoElement) => v.currentTime);
+  await page.waitForTimeout(400);
+  const t1 = await page.locator(".player video").evaluate((v: HTMLVideoElement) => v.currentTime);
+  expect(t1).not.toBe(t0);
+
+  await page.keyboard.press("k");
+  await expect(page.locator(".player")).toHaveCount(0);
+  await page.keyboard.press("k");
+  await expect(page.locator(".player")).not.toHaveCount(0);
+});

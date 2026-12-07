@@ -24,7 +24,7 @@ function rng(seed: number) {
   };
 }
 
-function buildTree(n: number, seed: number) {
+function buildTree(n: number, seed: number, media = false) {
   const rand = rng(seed);
   const folders: Folder[] = [{ path: "", name: "Pre-production", parent: null }];
   const leaves: string[] = [];
@@ -76,6 +76,12 @@ function buildTree(n: number, seed: number) {
     images.push({ path, folder, name, ext: name.split(".").pop()!, size, mtime: Date.now(), width: 0, height: 0, fileId: `mock-doc-${name}`, onlineOnly: false, kind: "file" });
   }
   folders.push({ path: "Exports", name: "Exports", parent: "" });
+  if (media) {
+    // `?media=1`: the animatic plays, and a looping GIF joins the mood board.
+    const anim = images.find((i) => i.ext === "mp4")!;
+    Object.assign(anim, { kind: undefined, width: 1280, height: 720, media: "video" });
+    images.push({ path: "Mood/loop.gif", folder: "Mood", name: "loop.gif", ext: "gif", size: 900_000, mtime: Date.now(), width: 800, height: 600, fileId: "mock-gif", onlineOnly: false, media: "anim" });
+  }
   images.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: "base" }));
   return { folders, images };
 }
@@ -112,11 +118,52 @@ async function paint(img: ImageEntry, edge: number): Promise<Blob> {
   return canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 });
 }
 
+// brand-ignore: generated stand-in artwork, not UI color
+const ANIMATED_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"><rect width="800" height="600" fill="#2b4a6b"/>' +
+    '<circle cx="400" cy="300" r="120" fill="#e8b04a"><animate attributeName="cx" values="200;600;200" dur="2s" repeatCount="indefinite"/></circle></svg>'
+)}`;
+
+let videoUrl: Promise<string | null> | null = null;
+
+/** A one-second looping clip, recorded from a canvas (the browser build has no real files). */
+function mockVideo(): Promise<string | null> {
+  videoUrl ??= new Promise((resolve) => {
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = 320;
+      canvas.height = 180;
+      const ctx = canvas.getContext("2d")!;
+      const rec = new MediaRecorder(canvas.captureStream(15), { mimeType: "video/webm" });
+      const chunks: Blob[] = [];
+      rec.ondataavailable = (e) => chunks.push(e.data);
+      rec.onstop = () => resolve(URL.createObjectURL(new Blob(chunks, { type: "video/webm" })));
+      let f = 0;
+      const tick = setInterval(() => {
+        // brand-ignore: generated stand-in artwork, not UI color
+        ctx.fillStyle = "#203040";
+        ctx.fillRect(0, 0, 320, 180);
+        ctx.fillStyle = "#d0d8e0";
+        ctx.fillRect((f * 20) % 320, 70, 40, 40);
+        f += 1;
+      }, 66);
+      rec.start();
+      setTimeout(() => {
+        clearInterval(tick);
+        rec.stop();
+      }, 1000);
+    } catch {
+      resolve(null);
+    }
+  });
+  return videoUrl;
+}
+
 export function mockBackend(): Backend {
   const params = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
   const n = Number(params.get("n") ?? 600);
   const seed = Number(params.get("seed") ?? 7);
-  let { folders, images } = buildTree(n, seed);
+  let { folders, images } = buildTree(n, seed, params.get("media") === "1");
   const cloudShare = Number(params.get("cloud") ?? 0);
   // Real sizes stay here; the scan reports 0×0 for online-only files.
   const real = new Map(images.map((img) => [img.path, { ...img }]));
@@ -293,6 +340,12 @@ export function mockBackend(): Backend {
       ((globalThis as unknown as { __opened?: string[] }).__opened ??= []).push(path);
     },
     thumbUrl: (path, tier) => `mock://${tier}/${path}`,
+    async mediaUrl(_root, path) {
+      const img = byPath(path);
+      if (img?.media === "anim") return ANIMATED_SVG;
+      if (img?.media === "video") return mockVideo();
+      return null;
+    },
     async loadThumb(path: string, tier: Tier) {
       const img = byPath(path);
       if (!img || img.kind === "file") throw new Error("missing");

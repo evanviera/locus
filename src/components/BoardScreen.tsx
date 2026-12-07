@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { LoadedThumb, Tier } from "../types";
 import type { Backend } from "../ipc";
 import type { GroupNode, ItemNode } from "../lib/board";
 import { isFile, layoutBoard, tidy } from "../lib/board.js";
@@ -22,6 +23,8 @@ import { CompactBar } from "./CompactBar.js";
 import { sourceOf } from "../lib/board.js";
 import { useBoardObjects } from "./useBoardObjects.js";
 import { importPureRef } from "../lib/pureref.js";
+import { usePlayback } from "./usePlayback.js";
+import { videoFrame } from "../lib/poster.js";
 import { useDrawing } from "./useDrawing.js";
 import { DrawBar } from "./DrawBar.js";
 
@@ -72,14 +75,26 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
   const drawing = useDrawing(session, objs.alsoRefresh, setNotice);
   const drawingRef = useRef(drawing);
   drawingRef.current = drawing;
+  const playback = usePlayback(session, () => toolsRef.current.grayAll);
+  const playbackRef = useRef(playback);
+  playbackRef.current = playback;
 
   const board = session.board;
   let imageCount = 0;
   for (const it of board.items.values()) if (!isFile(it) && !it.inst) imageCount += 1;
 
+  // Where the system makes no video preview (Windows), take a frame ourselves.
+  const poster = async (path: string, tier: Tier, err: unknown): Promise<LoadedThumb> => {
+    const img = session.board.items.get(path)?.img;
+    if (!backend.native || img?.media !== "video" || img.onlineOnly) throw err;
+    const src = await backend.mediaUrl(session.root, path);
+    if (!src) throw err;
+    return videoFrame(src, tier);
+  };
+
   // Create the scene once per session.
   useEffect(() => {
-    const scene = new Scene(hostRef.current!, canvasRef.current!, overlayRef.current!, (p, t) => backend.loadThumb(p, t), {
+    const scene = new Scene(hostRef.current!, canvasRef.current!, overlayRef.current!, (p, t) => backend.loadThumb(p, t).catch((err) => poster(p, t, err)), {
       edit: (change) => session.edit(change),
       moveFiles: (items, to, copy, at) => void session.moveFiles(items, to, copy, at),
       openViewer: (it) => setViewer(sourceOf(session.board, it)),
@@ -102,7 +117,9 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
     scene.setBoard(session.board, false);
     const detachObjs = objsRef.current.attach(scene, overlayRef.current!);
     const detachMarks = drawingRef.current.attach(scene, overlayRef.current!);
+    const detachPlay = playbackRef.current.attach(scene, overlayRef.current!);
     const detach = () => {
+      detachPlay();
       detachMarks();
       detachObjs();
     };
@@ -256,7 +273,9 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       exportPng: (scope) => void objs.exportPng(scope),
       newWindow: () => void backend.newWindow(),
       importPureRef: (folder) => importPur(folder),
-      draw: () => drawingRef.current.setOn(true)
+      draw: () => drawingRef.current.setOn(true),
+      playing: playbackRef.current.playing,
+      togglePlay: () => playbackRef.current.toggle()
     };
   };
 
@@ -291,6 +310,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         case "arrange": return arrangeBoard.start(null);
         case "import-pureref": return importPur(sel()[0]?.group.path ?? "");
         case "draw": return drawingRef.current.setOn((v) => !v);
+        case "play": return playbackRef.current.toggle();
         case "new-folder": {
           const target = sel()[0]?.group ?? { path: "", name: session.board.rootName };
           return newFolder(target);
@@ -352,6 +372,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         case "g": e.shiftKey ? tools.command("gray-all") : tools.toggleGray(); break;
         case "G": tools.command("gray-all"); break;
         case "i": case "I": tools.setPicking(!tools.picking); break;
+        case "k": case "K": playbackRef.current.toggle(); break;
         case "Backspace": case "Delete": if (items.some((it) => it.inst)) { e.preventDefault(); tools.removeInstances(); } break;
         case "/": e.preventDefault(); runCommand("find"); break;
         case "=": case "+": scene.zoomAt(scene.renderer.width / 2, scene.renderer.height / 2, 1.25); break;

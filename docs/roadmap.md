@@ -102,11 +102,11 @@ Built Dec 5 2026 (PR on branch `claude/project-thread-yqqkzu`), not released yet
 - [x] Board and selection export
 
 ### Milestone 3: professional artist workflows
-- [ ] Drawing and markup
-- [ ] Video and GIF playback
+- [x] Drawing and markup (pen, line, arrow, rectangle, ellipse, eraser; shared marks; PureRef drawings import as marks)
+- [x] Video and GIF playback (GIFs, MP4, MOV, M4V, WebM play in place, muted and looping; K pauses. Scrubbing and speed still to do.)
 - [ ] Frame extraction
 - [ ] Transparent canvas and click-through
-- [ ] Expanded creative file format support
+- [x] Expanded creative file format support (SVG, TGA, QOI, ICO, HDR and more everywhere; HEIC, AVIF, PDF, AI, PSB, JXL and camera RAW on macOS through the system. Krita and Procreate still to do.)
 - [ ] Color management
 - [ ] Customizable keyboard shortcuts
 

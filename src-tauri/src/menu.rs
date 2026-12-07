@@ -98,6 +98,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &item(app, "locus:sidebar", "Toggle Folders", Some("CmdOrCtrl+\\"))?,
             &PredefinedMenuItem::separator(app)?,
             &item(app, "locus:gray-all", "Grayscale Canvas", None)?,
+            &item(app, "locus:play", "Play or Pause GIFs and Videos", None)?,
             &item(app, "locus:lock-canvas", "Lock Canvas", None)?,
             &item(app, "locus:collapse-all", "Collapse All Folders", None)?,
             &item(app, "locus:expand-all", "Expand All Folders", None)?,
