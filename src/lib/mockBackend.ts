@@ -276,6 +276,8 @@ export function mockBackend(): Backend {
         folders: [...made].reverse(),
         items,
         notes: [{ x: -320, y: -470, w: 360, scale: 1.4, text: "Forest study\nKeep the greens cool, light warm." }],
+        // brand-ignore: a drawn stroke color is user content
+        marks: [{ pts: [-300, -300, -200, -340, -100, -300, 0, -340], color: "#ff5a4f", width: 6, dashed: false }],
         missing: [],
         drawings: 1
       };

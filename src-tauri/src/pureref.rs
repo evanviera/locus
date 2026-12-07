@@ -84,14 +84,29 @@ pub struct Note {
     pub z: f64,
 }
 
+/// A drawn stroke, in world units: points along it (curves sampled).
+#[derive(Debug, Clone, Serialize)]
+pub struct Stroke {
+    pub group: Option<i64>,
+    pub pts: Vec<f64>,
+    /// "#rrggbb".
+    pub color: String,
+    pub alpha: f64,
+    pub width: f64,
+    pub dashed: bool,
+    pub z: f64,
+}
+
 #[derive(Default, Serialize)]
 pub struct Board {
     pub groups: Vec<Group>,
     pub images: Vec<Image>,
     pub resources: Vec<Resource>,
     pub notes: Vec<Note>,
-    /// Drawings on the board (not imported).
+    /// Drawing items on the board.
     pub drawings: usize,
+    /// Their strokes.
+    pub strokes: Vec<Stroke>,
     /// The unpacked database, for reading image bytes one at a time.
     #[serde(skip)]
     db: Option<Db>,
@@ -126,34 +141,34 @@ impl Board {
 
 // ---------------------------------------------------------------- container
 
-struct Reader<'a> {
-    b: &'a [u8],
-    at: usize,
+pub(crate) struct Reader<'a> {
+    pub(crate) b: &'a [u8],
+    pub(crate) at: usize,
 }
 
 impl<'a> Reader<'a> {
-    fn new(b: &'a [u8]) -> Self {
+    pub(crate) fn new(b: &'a [u8]) -> Self {
         Reader { b, at: 0 }
     }
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
+    pub(crate) fn take(&mut self, n: usize) -> Option<&'a [u8]> {
         let end = self.at.checked_add(n)?;
         let s = self.b.get(self.at..end)?;
         self.at = end;
         Some(s)
     }
-    fn u8(&mut self) -> Option<u8> {
+    pub(crate) fn u8(&mut self) -> Option<u8> {
         self.take(1).map(|s| s[0])
     }
-    fn u32(&mut self) -> Option<u32> {
+    pub(crate) fn u32(&mut self) -> Option<u32> {
         self.take(4).map(|s| u32::from_be_bytes(s.try_into().unwrap()))
     }
-    fn i32(&mut self) -> Option<i32> {
+    pub(crate) fn i32(&mut self) -> Option<i32> {
         self.u32().map(|v| v as i32)
     }
-    fn u64(&mut self) -> Option<u64> {
+    pub(crate) fn u64(&mut self) -> Option<u64> {
         self.take(8).map(|s| u64::from_be_bytes(s.try_into().unwrap()))
     }
-    fn f64(&mut self) -> Option<f64> {
+    pub(crate) fn f64(&mut self) -> Option<f64> {
         self.u64().map(f64::from_bits)
     }
     /// Qt QString: byte count, then UTF-16BE. `None` for a null string too.
@@ -269,7 +284,7 @@ fn cell_bytes(v: ValueRef) -> Option<Vec<u8>> {
 }
 
 /// Skip a QVariant header: type id, null flag, and a custom type's name.
-fn variant(r: &mut Reader, want: u32, name: &[u8]) -> Option<()> {
+pub(crate) fn variant(r: &mut Reader, want: u32, name: &[u8]) -> Option<()> {
     let ty = r.u32()?;
     if ty != want {
         return None;
@@ -518,7 +533,23 @@ fn read_db(conn: &Connection) -> rusqlite::Result<Board> {
             board.notes.push(Note { id, group: group_of(id), x, y, w: fixed.map(|s| s.0 * scale), scale, text, z: row.z });
         }
     }
-    board.drawings = ids("items_drawings").map(|v| v.len()).unwrap_or(0);
+    {
+        let mut q = conn.prepare("SELECT id, strokes FROM items_drawings")?;
+        let mut it = q.query([])?;
+        while let Some(r) = it.next()? {
+            let id: i64 = r.get(0)?;
+            board.drawings += 1;
+            let Some(row) = rows.get(&id) else { continue };
+            let Some(bytes) = cell_bytes(r.get_ref(1)?) else { continue };
+            let t = world(id);
+            let scale = (t.a * t.d - t.b * t.c).abs().sqrt();
+            for mut st in crate::pureref_draw::strokes(&bytes, &t, scale) {
+                st.group = group_of(id);
+                st.z = row.z;
+                board.strokes.push(st);
+            }
+        }
+    }
     board.images.sort_by(|a, b| a.z.total_cmp(&b.z).then(a.id.cmp(&b.id)));
     Ok(board)
 }

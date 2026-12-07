@@ -230,7 +230,7 @@ test("importing a PureRef board makes a folder per group and keeps the layout", 
   const host = (await page.getByTestId("canvas").boundingBox())!;
   await page.mouse.click(host.x + 6, host.y + host.height - 6, { button: "right" });
   await page.getByRole("menuitem", { name: "Import PureRef board…" }).click();
-  await expect(page.getByText(/^Imported 9 images into “Forest study”, in 3 folders\. 1 note came along\. 1 drawing left out/)).toBeVisible();
+  await expect(page.getByText(/^Imported 9 images into “Forest study”, in 3 folders\. 1 note and 1 drawn stroke came along\./)).toBeVisible();
   await expect(page.getByText("129 images")).toBeVisible();
   const r = await page.evaluate(() => {
     const { session } = (window as unknown as { __locus: Hook }).__locus;
@@ -264,6 +264,7 @@ test("importing a PureRef board makes a folder per group and keeps the layout", 
   expect(r.clearingW).toBeCloseTo(640, 0);
   expect(r.left).toBeGreaterThan(r.right);
   await expect(page.locator(".note", { hasText: "Forest study" }).first()).toBeAttached();
+  await expect(page.locator(".marks path.mark")).toHaveCount(1);
 
   // Undo asks, then removes the files and folders it made.
   await page.keyboard.press("ControlOrMeta+z");
@@ -271,4 +272,5 @@ test("importing a PureRef board makes a folder per group and keeps the layout", 
   await expect(page.getByText("120 images")).toBeVisible();
   const left = await page.evaluate(() => [...(window as unknown as { __locus: Hook }).__locus.session.board.groups.keys()].filter((p) => p.startsWith("Forest study")).length);
   expect(left).toBe(0);
+  await expect(page.locator(".marks path.mark")).toHaveCount(0);
 });

@@ -72,6 +72,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         "Image",
         true,
         &[
+            &item(app, "locus:draw", "Draw", None)?,
+            &PredefinedMenuItem::separator(app)?,
             &item(app, "locus:crop", "Crop", None)?,
             &item(app, "locus:reset-crop", "Reset Crop", None)?,
             &item(app, "locus:duplicate", "Duplicate on Canvas", Some("CmdOrCtrl+D"))?,

@@ -3,10 +3,12 @@
 //! Subsystems live in their own modules.
 
 mod collect;
+mod formats;
 mod fsops;
 mod layout_store;
 mod menu;
 mod pureref;
+mod pureref_draw;
 mod pureref_import;
 mod scan;
 mod thumbs;
@@ -116,6 +118,9 @@ async fn open_board(app: AppHandle, webview: Webview, root: String) -> Result<Bo
     let label = webview.label().to_string();
     let state = app.state::<AppState>();
     state.roots.lock().unwrap().insert(label.clone(), root.clone());
+    // Videos and GIFs play straight from the file (with seeking), so the
+    // webview may read files inside this board.
+    let _ = app.asset_protocol_scope().allow_directory(&root, true);
     let own_file = layout_store::own_file(&root, &state.device);
     match watch::start(app.clone(), label.clone(), root.clone(), own_file) {
         Ok(w) => state.watchers.lock().unwrap().insert(label, w),
@@ -363,7 +368,15 @@ fn serve_thumb(state: &AppState, tier: thumbs::Tier, root: &Path, path: &Path) -
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         match thumbs::get_for_board(root, path, tier, &state.cache_dir) {
             Ok(t) => {
-                let size = if tier == thumbs::Tier::Small { state.dims.size_of(path) } else { None };
+                // Files whose header holds no size (videos, PDFs…) report the
+                // preview's own shape, which is all the board needs.
+                let size = if tier == thumbs::Tier::Small {
+                    state.dims.size_of(path).filter(|d| d.0 > 0 && d.1 > 0).or_else(|| {
+                        imagesize::blob_size(&t.bytes).ok().map(|s| (s.width as u32, s.height as u32))
+                    })
+                } else {
+                    None
+                };
                 respond(200, t.mime, t.bytes, size)
             }
             Err(e) => respond(404, "text/plain", e.into_bytes(), None),

@@ -55,6 +55,16 @@ pub struct PlacedNote {
     pub text: String,
 }
 
+/// A drawn stroke to bring over as a Locus mark.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlacedMark {
+    pub pts: Vec<f64>,
+    pub color: String,
+    pub width: f64,
+    pub dashed: bool,
+}
+
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Plan {
@@ -67,6 +77,7 @@ pub struct Plan {
     /// Canvas objects, back to front.
     pub items: Vec<Placed>,
     pub notes: Vec<PlacedNote>,
+    pub marks: Vec<PlacedMark>,
     /// Linked images whose file isn't on this computer.
     pub missing: Vec<String>,
     pub drawings: usize,
@@ -120,7 +131,7 @@ impl Writer<'_> {
 pub fn import(root: &Path, pur: &Path, to_folder: &str) -> Result<Plan, String> {
     let bytes = fs::read(pur).map_err(|e| format!("Couldn't open {}: {e}", pur.display()))?;
     let board = pureref::read(bytes)?;
-    if board.images.is_empty() && board.notes.is_empty() {
+    if board.images.is_empty() && board.notes.is_empty() && board.strokes.is_empty() {
         return Err("This PureRef board has no images or notes to import".into());
     }
     let parent = inside(root, to_folder)?;
@@ -249,6 +260,12 @@ fn fill(w: &mut Writer, board: &Board, top: &Path, pur_dir: Option<&Path>) -> Re
             source,
         });
     }
+    let mut strokes: Vec<&pureref::Stroke> = board.strokes.iter().filter(|s| s.pts.len() >= 2 && s.alpha > 0.02).collect();
+    strokes.sort_by(|a, b| a.z.total_cmp(&b.z));
+    w.plan.marks = strokes
+        .into_iter()
+        .map(|s| PlacedMark { pts: s.pts.iter().map(|v| (v * 10.0).round() / 10.0).collect(), color: s.color.clone(), width: (s.width * 10.0).round().max(1.0) / 10.0, dashed: s.dashed })
+        .collect();
     w.plan.notes = board.notes.iter().filter(|n| !used.contains(&n.id)).map(|n| PlacedNote { x: n.x, y: n.y, w: n.w, scale: n.scale, text: n.text.clone() }).collect();
     Ok(())
 }

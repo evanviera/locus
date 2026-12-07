@@ -59,11 +59,18 @@ fn find_cached(cache_dir: &Path, key: &str, edge: u32) -> Option<Thumb> {
     None
 }
 
-pub fn decode(path: &Path) -> Result<DynamicImage, String> {
+/// Decode, drawing vector and system-previewed files at about `edge` pixels.
+pub fn decode_at(path: &Path, edge: u32) -> Result<DynamicImage, String> {
     let ext = path
         .extension()
         .map(|e| e.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
+    if ext == "svg" {
+        return crate::formats::render_svg(path, edge);
+    }
+    if crate::formats::SYSTEM.contains(&ext.as_str()) || crate::formats::VIDEO.contains(&ext.as_str()) {
+        return crate::formats::quicklook(path, edge);
+    }
     if ext == "psd" {
         let bytes = fs::read(path).map_err(|e| e.to_string())?;
         let psd = psd::Psd::from_bytes(&bytes).map_err(|e| e.to_string())?;
@@ -114,7 +121,7 @@ fn shrink(img: &DynamicImage, edge: u32) -> DynamicImage {
 
 /// Decode the original once and write every tier. Returns the requested one.
 fn build(path: &Path, cache_dir: &Path, key: &str, want: u32) -> Result<Thumb, String> {
-    let original = decode(path)?;
+    let original = decode_at(path, want.max(TIERS[1]))?;
     let alpha = has_alpha(&original);
     let mut wanted = None;
     let large = shrink(&original, TIERS[1]);

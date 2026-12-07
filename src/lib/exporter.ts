@@ -1,6 +1,7 @@
 import type { Backend } from "../ipc";
 import type { ItemNode } from "./board";
-import type { NoteRec, Tier } from "../types";
+import type { DrawingRec, NoteRec, Tier } from "../types";
+import { markBounds, markPath } from "./drawing.js";
 
 // Export what's on the canvas as one flattened PNG: the whole board, one
 // folder or the selection. Images are drawn as arranged (size, rotation,
@@ -18,6 +19,8 @@ export interface ExportNote {
 export interface ExportJob {
   items: ItemNode[];
   notes: ExportNote[];
+  /** Drawn marks to include (the whole board's, or those inside the export). */
+  marks?: DrawingRec[];
   background: string;
   text: string;
   /** Pixels per world unit (capped so the long side stays under MAX_SIDE). */
@@ -37,6 +40,13 @@ function bounds(job: ExportJob) {
     y0 = Math.min(y0, n.at.y);
     x1 = Math.max(x1, n.at.x + n.at.w);
     y1 = Math.max(y1, n.at.y + n.rec.size * 1.4 * Math.max(1, n.rec.text.split("\n").length));
+  }
+  for (const m of job.marks ?? []) {
+    const b = markBounds(m);
+    x0 = Math.min(x0, b.x0);
+    y0 = Math.min(y0, b.y0);
+    x1 = Math.max(x1, b.x1);
+    y1 = Math.max(y1, b.y1);
   }
   return { x0, y0, x1, y1 };
 }
@@ -140,6 +150,18 @@ export async function renderExport(backend: Backend, job: ExportJob, onProgress?
     ctx.drawImage(src, rect[0], rect[1], rect[2], rect[3], -dw / 2, -dh / 2, dw, dh);
     ctx.restore();
     bmp.close();
+  }
+
+  for (const m of job.marks ?? []) {
+    ctx.save();
+    ctx.setTransform(scale, 0, 0, scale, -ox * scale, -oy * scale);
+    ctx.strokeStyle = m.color;
+    ctx.lineWidth = m.width;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    if (m.dashed) ctx.setLineDash([m.width * 3, m.width * 2.2]);
+    ctx.stroke(new Path2D(markPath(m)));
+    ctx.restore();
   }
 
   ctx.fillStyle = job.text;

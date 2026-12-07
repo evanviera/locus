@@ -22,6 +22,8 @@ import { CompactBar } from "./CompactBar.js";
 import { sourceOf } from "../lib/board.js";
 import { useBoardObjects } from "./useBoardObjects.js";
 import { importPureRef } from "../lib/pureref.js";
+import { useDrawing } from "./useDrawing.js";
+import { DrawBar } from "./DrawBar.js";
 
 interface Props {
   backend: Backend;
@@ -67,6 +69,9 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
   const objs = useBoardObjects(sceneRef, hostRef, session, backend, setNotice);
   const objsRef = useRef(objs);
   objsRef.current = objs;
+  const drawing = useDrawing(session, objs.alsoRefresh, setNotice);
+  const drawingRef = useRef(drawing);
+  drawingRef.current = drawing;
 
   const board = session.board;
   let imageCount = 0;
@@ -95,7 +100,12 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
     scene.hierarchy = folderStyleRef.current;
     if (!backend.native) (window as unknown as { __locus: unknown }).__locus = { session, scene };
     scene.setBoard(session.board, false);
-    const detach = objsRef.current.attach(scene, overlayRef.current!);
+    const detachObjs = objsRef.current.attach(scene, overlayRef.current!);
+    const detachMarks = drawingRef.current.attach(scene, overlayRef.current!);
+    const detach = () => {
+      detachMarks();
+      detachObjs();
+    };
     session.onBoard = (b, keep) => {
       scene.setBoard(b, keep);
       objsRef.current.refresh();
@@ -245,7 +255,8 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       collapseAll: (on) => objs.collapseAll(on),
       exportPng: (scope) => void objs.exportPng(scope),
       newWindow: () => void backend.newWindow(),
-      importPureRef: (folder) => importPur(folder)
+      importPureRef: (folder) => importPur(folder),
+      draw: () => drawingRef.current.setOn(true)
     };
   };
 
@@ -279,6 +290,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         case "reveal-root": return void backend.reveal("");
         case "arrange": return arrangeBoard.start(null);
         case "import-pureref": return importPur(sel()[0]?.group.path ?? "");
+        case "draw": return drawingRef.current.setOn((v) => !v);
         case "new-folder": {
           const target = sel()[0]?.group ?? { path: "", name: session.board.rootName };
           return newFolder(target);
@@ -297,6 +309,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       const scene = sceneRef.current;
       if (!scene || viewer || confirmReq || arrangeBoard.open) return;
       const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select");
+      if (!typing && drawingRef.current.key(e)) return;
       if (!typing && tools.key(e)) return;
       if (!typing && objsRef.current.key(e)) return;
       const mod = e.metaKey || e.ctrlKey;
@@ -394,6 +407,8 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         onSearchKey={onSearchKey}
         onFit={() => sceneRef.current?.fit()}
         onArrange={() => arrangeBoard.start(null)}
+        drawing={drawing.on}
+        onDraw={() => drawing.setOn((v) => !v)}
         arranging={!!arrangeBoard.open}
         onTheme={onTheme}
         onToggleSidebar={() => setSidebar((s) => !s)}
@@ -412,13 +427,21 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
             onToggleCollapse={(g) => objs.toggleCollapse(g.path)}
           />
         )}
-        <div className={tools.collecting ? "canvas-host collecting" : "canvas-host"} ref={hostRef} data-testid="canvas">
+        <div className={`canvas-host${tools.collecting ? " collecting" : ""}${drawing.on ? " draw-mode" : ""}`} ref={hostRef} data-testid="canvas">
           <canvas ref={canvasRef} />
           <div className="overlay" ref={overlayRef} />
           {showStats && (
             <div className="stats" data-testid="stats">
               {stats.fps} fps · {stats.visible.toLocaleString()} visible · {stats.drawCalls} draws · {stats.atlas.toLocaleString()} thumbs{stats.loading ? " · loading" : ""}
             </div>
+          )}
+          {drawing.on && (
+            <DrawBar
+              {...drawing.style}
+              onChange={drawing.set}
+              onClear={drawing.clearAll}
+              onDone={() => drawing.setOn(false)}
+            />
           )}
           {selected > 1 && !tools.picking && !tools.cropping && <div className="selection-count">{selected} selected</div>}
           {objs.canvasLocked && (

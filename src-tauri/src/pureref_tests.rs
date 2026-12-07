@@ -49,6 +49,35 @@ fn qrect_path(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
     latin1(&out)
 }
 
+/// One dashed orange stroke: a line then a curve, in the stroke list format.
+fn strokes_cell() -> String {
+    let mut out = 1024u32.to_be_bytes().to_vec();
+    out.push(0);
+    let name = b"QList<GraphicsDrawItem::Stroke>\0";
+    out.extend((name.len() as u32).to_be_bytes());
+    out.extend(name);
+    out.extend(1u32.to_be_bytes());
+    out.push(100); // version
+    out.push(1); // RGB
+    for c in [255u16, 255, 100, 20, 0] {
+        out.extend((c * 257).to_be_bytes());
+    }
+    out.extend(3.0f64.to_be_bytes());
+    let els: [(i32, f64, f64); 5] = [(0, 0.0, 0.0), (1, 100.0, 0.0), (2, 100.0, 50.0), (3, 50.0, 100.0), (3, 0.0, 100.0)];
+    out.extend((els.len() as u32).to_be_bytes());
+    for (t, x, y) in els {
+        out.extend(t.to_be_bytes());
+        out.extend(x.to_be_bytes());
+        out.extend(y.to_be_bytes());
+    }
+    out.extend(0i32.to_be_bytes());
+    out.extend(0i32.to_be_bytes());
+    out.extend(0f64.to_be_bytes());
+    out.extend(0f64.to_be_bytes());
+    out.extend(1i32.to_be_bytes()); // dashed
+    latin1(&out)
+}
+
 fn qstring(s: &str) -> Vec<u8> {
     let units: Vec<u8> = s.encode_utf16().flat_map(|u| u.to_be_bytes()).collect();
     let mut out = (units.len() as u32).to_be_bytes().to_vec();
@@ -107,6 +136,9 @@ fn sample_board(dir: &Path) -> Vec<u8> {
     conn.execute(ins, rusqlite::params![-1, 13, Option::<String>::None, id(0.0, 1000.0), 0.0, 1.0, 0]).unwrap();
     conn.execute(ins, rusqlite::params![13, 24, Option::<String>::None, id(0.0, 100.0), 8.0, 1.0, 0]).unwrap();
     conn.execute(ins, rusqlite::params![13, 31, Option::<String>::None, id(0.0, 0.0), 9.0, 1.0, 0]).unwrap();
+    // A drawing scaled ×2 and moved to (10, 20).
+    conn.execute(ins, rusqlite::params![-1, 40, Option::<String>::None, qtransform([2.0, 0.0, 0.0, 2.0, 10.0, 20.0]), 10.0, 1.0, 0]).unwrap();
+    conn.execute("INSERT INTO items_drawings (id, strokes) VALUES (40, ?1)", [strokes_cell()]).unwrap();
     let ins_ii = "INSERT INTO items_images (image, id, image_transform, image_bounds, flags) VALUES (?1, ?2, ?3, ?4, ?5)";
     let half = |w: f64, h: f64| qtransform([1.0, 0.0, 0.0, 1.0, -w / 2.0, -h / 2.0]);
     // Crop the left half of the red image: pixels 0..20 × 0..20.
@@ -184,6 +216,13 @@ fn reads_groups_images_and_notes() {
     assert_eq!(board.notes[1].group, Some(13));
     assert_eq!(board.notes[0].text, "Look at the light & shadow\nsecond line");
     assert_eq!((board.notes[0].x, board.notes[0].y), (10.0, 400.0));
+    // The drawing: one stroke, color, dashes, width and points in world units.
+    assert_eq!(board.drawings, 1);
+    let st = &board.strokes[0];
+    assert_eq!((st.color.as_str(), st.dashed, st.width), ("#ff6414", true, 6.0));
+    assert_eq!(&st.pts[..4], &[10.0, 20.0, 210.0, 20.0]);
+    assert_eq!(&st.pts[st.pts.len() - 2..], &[10.0, 220.0]);
+    assert_eq!(st.pts.len(), 2 * (2 + 8));
     // Back to front.
     let zs: Vec<f64> = board.images.iter().map(|i| i.z).collect();
     assert!(zs.windows(2).all(|w| w[0] <= w[1]));
@@ -215,6 +254,8 @@ fn imports_files_into_folders_by_group() {
     // The title note became the folder's name, so only the other note comes along.
     assert_eq!(plan.notes.len(), 1);
     assert!(plan.notes[0].text.starts_with("Look at"));
+    assert_eq!(plan.marks.len(), 1);
+    assert_eq!(plan.marks[0].color, "#ff6414");
 
     // Importing again never overwrites: a second top folder.
     let again = pureref_import::import(&root, &pur, "refs").unwrap();

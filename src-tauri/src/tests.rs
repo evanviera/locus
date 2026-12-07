@@ -369,3 +369,65 @@ fn objects_merge_newest_wins_and_two_windows_never_lose_edits() {
     assert_eq!(merged.objects.len(), 1, "a deleted object is left out");
     assert_eq!(merged.objects["note1"].data["text"], "new");
 }
+
+// ---------- formats ----------
+
+#[test]
+fn reads_sizes_and_draws_new_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let svg = dir.path().join("logo.svg");
+    std::fs::write(&svg, r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="#f00"/><circle cx="50" cy="50" r="40" fill="#00f" fill-opacity="0.5"/></svg>"##).unwrap();
+    assert_eq!(crate::scan::header_size(&svg), Some((200, 100)));
+    let img = crate::thumbs::decode_at(&svg, 1024).unwrap();
+    assert_eq!((img.width(), img.height()), (1024, 512));
+    let px = img.to_rgba8().get_pixel(1000, 10).0;
+    assert_eq!(px, [255, 0, 0, 255]);
+
+    // EXR and TGA decode through the image crate.
+    for (name, fmt) in [("a.exr", image::ImageFormat::OpenExr), ("a.tga", image::ImageFormat::Tga), ("a.qoi", image::ImageFormat::Qoi)] {
+        let p = dir.path().join(name);
+        let rgb = image::DynamicImage::ImageRgba32F(image::Rgba32FImage::from_pixel(30, 20, image::Rgba([0.5, 0.2, 0.1, 1.0])));
+        let rgb = if fmt == image::ImageFormat::OpenExr { rgb } else { image::DynamicImage::ImageRgba8(rgb.to_rgba8()) };
+        rgb.save_with_format(&p, fmt).unwrap();
+        assert_eq!(crate::scan::header_size(&p), Some((30, 20)), "{name}");
+        assert_eq!(crate::thumbs::decode_at(&p, 256).unwrap().width(), 30, "{name}");
+    }
+    assert_eq!(crate::formats::media("mov"), Some("video"));
+    assert_eq!(crate::formats::media("gif"), Some("anim"));
+    assert!(crate::formats::is_picture("webm"));
+}
+
+/// A minimal MP4 header: ftyp, then moov › trak › tkhd with a 1920×1080
+/// track turned 90° (as phones store portrait video).
+#[test]
+fn reads_video_size_from_the_mp4_header() {
+    fn bx(kind: &[u8], body: &[u8]) -> Vec<u8> {
+        let mut v = ((body.len() + 8) as u32).to_be_bytes().to_vec();
+        v.extend(kind);
+        v.extend(body);
+        v
+    }
+    let mut tkhd = vec![0u8; 4 + 20 + 8 + 8];
+    let fix = |v: i32| v.to_be_bytes();
+    // Rotation matrix for 90°: a=0, b=1, c=-1, d=0 (16.16), u, v, w.
+    for v in [0, 1 << 16, 0, -(1 << 16), 0, 0, 0, 0, 1 << 30] {
+        tkhd.extend(fix(v));
+    }
+    tkhd.extend(fix(1920 << 16));
+    tkhd.extend(fix(1080 << 16));
+    let audio = {
+        let mut t = vec![0u8; 4 + 20 + 8 + 8 + 36];
+        t.extend([0u8; 8]);
+        bx(b"trak", &bx(b"tkhd", &t))
+    };
+    let moov = bx(b"moov", &[audio, bx(b"trak", &bx(b"tkhd", &tkhd))].concat());
+    let file = [bx(b"ftyp", b"isom\0\0\0\0"), bx(b"mdat", &[0u8; 100]), moov].concat();
+    let dir = tempfile::tempdir().unwrap();
+    let p = dir.path().join("clip.mov");
+    std::fs::write(&p, file).unwrap();
+    assert_eq!(crate::scan::header_size(&p), Some((1080, 1920)));
+    // A film with no readable header still shows up (size learned later).
+    let bad = dir.path().join("broken.mp4");
+    std::fs::write(&bad, b"nope").unwrap();
+    assert_eq!(crate::scan::header_size(&bad), Some((0, 0)));
+}

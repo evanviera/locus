@@ -5,7 +5,7 @@ import { newInstanceId } from "./instances.js";
 import { NOTE_SIZE, NOTE_W } from "./notes.js";
 import { newObjectId } from "./objects.js";
 import type { Session } from "./session";
-import type { Crop, InstanceRec, NoteRec } from "../types";
+import type { Crop, DrawingRec, InstanceRec, NoteRec } from "../types";
 
 // Importing a PureRef board (.pur). The native side writes every image as a
 // file, in a new folder named after the board with a subfolder per PureRef
@@ -34,6 +34,7 @@ export interface PurPlan {
   folders: string[];
   items: PurPlaced[];
   notes: { x: number; y: number; w: number | null; scale: number; text: string }[];
+  marks: { pts: number[]; color: string; width: number; dashed: boolean }[];
   missing: string[];
   drawings: number;
 }
@@ -52,6 +53,12 @@ function offsetFor(session: Session, plan: PurPlan, isNew: (p: string) => boolea
     minX = Math.min(minX, n.x);
     minY = Math.min(minY, n.y);
   }
+  for (const m of plan.marks ?? []) {
+    for (let i = 0; i + 1 < m.pts.length; i += 2) {
+      minX = Math.min(minX, m.pts[i]);
+      minY = Math.min(minY, m.pts[i + 1]);
+    }
+  }
   let right = -Infinity, top = Infinity;
   for (const g of session.board.groups.values()) {
     if (isNew(g.path) || !g.items.length) continue;
@@ -64,7 +71,7 @@ function offsetFor(session: Session, plan: PurPlan, isNew: (p: string) => boolea
 }
 
 /** Lay the imported files out as they were in PureRef. Returns the new
- *  canvas objects and the ids of the notes and instances made. */
+ *  canvas objects and the ids of the notes, marks and instances made. */
 function place(session: Session, plan: PurPlan): { nodes: ItemNode[]; notes: string[]; instances: string[] } {
   const board = session.board;
   const isNew = under(plan.folder);
@@ -125,6 +132,15 @@ function place(session: Session, plan: PurPlan): { nodes: ItemNode[]; notes: str
     session.objects.set(id, rec);
     notes.push(id);
   }
+  // PureRef drawings become pen marks, in the same place.
+  for (const m of plan.marks ?? []) {
+    const id = newObjectId("d");
+    const pts = m.pts.map((v, i) => Math.round((v + (i % 2 ? dy : dx)) * 10) / 10);
+    const rec: DrawingRec = { kind: "drawing", tool: "pen", pts, color: m.color, width: m.width };
+    if (m.dashed) rec.dashed = true;
+    session.objects.set(id, rec);
+    notes.push(id);
+  }
   session.onBoard(board, true);
   return { nodes, notes, instances };
 }
@@ -135,9 +151,9 @@ function summary(plan: PurPlan, where: string): string {
   let text = `Imported ${plural(images, "image")} into ${where}`;
   if (folders > 1) text += `, in ${plural(folders - 1, "folder")}`;
   text += ".";
-  if (plan.notes.length) text += ` ${plural(plan.notes.length, "note")} came along.`;
+  const along = [plan.notes.length && plural(plan.notes.length, "note"), plan.marks?.length && plural(plan.marks.length, "drawn stroke")].filter(Boolean);
+  if (along.length) text += ` ${along.join(" and ")} came along.`;
   if (plan.missing.length) text += ` ${plural(plan.missing.length, "linked image")} weren't on this computer.`;
-  if (plan.drawings) text += ` ${plural(plan.drawings, "drawing")} left out (Locus has no drawing yet).`;
   return text;
 }
 

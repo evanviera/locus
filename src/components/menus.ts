@@ -10,6 +10,8 @@ export interface MenuActions {
   isMac: boolean;
   /** Import a PureRef board (.pur) into this folder. */
   importPureRef(folder: string): void;
+  /** Turn drawing on. */
+  draw(): void;
   board: Board;
   /** Full path on this computer for a board-relative path. */
   fullPath(path: string): string;
@@ -215,6 +217,7 @@ export function canvasMenu(a: MenuActions, at?: { x: number; y: number }): MenuE
   const anyCollapsed = a.board.drawGroups.some((g) => g.collapsed);
   return [
     { label: "Add note here", hint: "N", run: () => a.addNote(at) },
+    { label: "Draw", hint: "D", run: a.draw },
     { label: "Save view…", run: a.saveView },
     "-",
     { label: "Fit board", hint: `${MOD(a.isMac)}0`, run: a.fitBoard },
