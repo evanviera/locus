@@ -1,4 +1,5 @@
 import type { Backend } from "../ipc";
+import type { PurPlaced } from "./pureref";
 import type { BoardPayload, Folder, ImageEntry, LayoutDoc, MergedLayout, Tier } from "../types";
 
 // A generated pre-production folder tree, so the canvas can be developed and
@@ -235,6 +236,54 @@ export function mockBackend(): Backend {
       folders = [...folders, { path, name, parent }];
       setTimeout(() => emit("files-changed"), 50);
       return path;
+    },
+    pickPureRef: async () => "/Users/me/Downloads/Forest study.pur",
+    async importPureRef(pur, toFolder) {
+      // A small PureRef board: loose images, a group "Trees" with a nested
+      // group "Bark", a group "Light", a duplicate, a crop, a turn and a note.
+      const stem = pur.split("/").pop()!.replace(/\.pur$/, "");
+      const join = (a: string, b: string) => (a ? `${a}/${b}` : b);
+      let top = join(toFolder, stem);
+      for (let k = 2; folders.some((f) => f.path === top); k++) top = join(toFolder, `${stem} ${k}`);
+      const made = [top, `${top}/Trees`, `${top}/Trees/Bark`, `${top}/Light`];
+      for (const path of made) {
+        const parent = path.slice(0, path.lastIndexOf("/")) || (path === top ? toFolder : "");
+        folders = [...folders, { path, name: path.split("/").pop()!, parent: path === top ? toFolder : parent }];
+      }
+      const files: [string, number, number][] = [
+        [`${top}/clearing.jpg`, 1920, 1080], [`${top}/path.jpg`, 1200, 1600],
+        [`${top}/Trees/oak.jpg`, 1500, 1500], [`${top}/Trees/pine.jpg`, 1200, 1600], [`${top}/Trees/birch.jpg`, 1920, 1080],
+        [`${top}/Trees/Bark/bark 1.jpg`, 1500, 1500], [`${top}/Trees/Bark/bark 2.jpg`, 1500, 1500],
+        [`${top}/Light/god rays.jpg`, 2400, 1000], [`${top}/Light/dusk.jpg`, 1920, 1080]
+      ];
+      for (const [path, width, height] of files) {
+        const name = path.split("/").pop()!;
+        images = [...images, { path, folder: path.slice(0, path.lastIndexOf("/")), name, ext: "jpg", size: 300_000 + width, mtime: Date.now(), width, height, fileId: `mock-pur-${path}`, onlineOnly: false, kind: "image" }];
+      }
+      const it = (path: string, cx: number, cy: number, w: number, more: Partial<PurPlaced> = {}): PurPlaced =>
+        ({ path: `${top}/${path}`, cx, cy, w, rot: 0, fx: false, crop: null, gray: false, opacity: 1, locked: false, z: 0, source: null, ...more });
+      const items = [
+        it("clearing.jpg", 0, 0, 640), it("path.jpg", 460, 40, 240, { rot: 4 }),
+        it("Trees/oak.jpg", -80, 520, 300), it("Trees/pine.jpg", 240, 540, 240), it("Trees/birch.jpg", 600, 500, 380, { gray: true }),
+        it("Trees/birch.jpg", 600, 760, 200, { crop: [0.3, 0.2, 0.7, 0.8], fx: true }),
+        it("Trees/Bark/bark 1.jpg", -60, 940, 220), it("Trees/Bark/bark 2.jpg", 190, 950, 220, { rot: -8 }),
+        it("Light/god rays.jpg", 1260, 80, 620), it("Light/dusk.jpg", 1160, 420, 400, { opacity: 0.7 })
+      ];
+      setTimeout(() => emit("files-changed"), 50);
+      return {
+        folder: top,
+        files: files.map(([path, width]) => ({ path, size: 300_000 + width })),
+        folders: [...made].reverse(),
+        items,
+        notes: [{ x: -320, y: -470, w: 360, scale: 1.4, text: "Forest study\nKeep the greens cool, light warm." }],
+        missing: [],
+        drawings: 1
+      };
+    },
+    async discardFolder(path) {
+      if (images.some((i) => i.path.startsWith(`${path}/`)) || folders.some((f) => f.parent === path)) throw new Error(`${path} has other files in it now, so it was left in place`);
+      folders = folders.filter((f) => f.path !== path);
+      setTimeout(() => emit("files-changed"), 50);
     },
     reveal: async () => {},
     async openFile(path) {

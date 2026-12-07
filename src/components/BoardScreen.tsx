@@ -21,6 +21,7 @@ import { ColorPicker } from "./ColorPicker.js";
 import { CompactBar } from "./CompactBar.js";
 import { sourceOf } from "../lib/board.js";
 import { useBoardObjects } from "./useBoardObjects.js";
+import { importPureRef } from "../lib/pureref.js";
 
 interface Props {
   backend: Backend;
@@ -243,9 +244,16 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       toggleCollapse: (g) => objs.toggleCollapse(g.path),
       collapseAll: (on) => objs.collapseAll(on),
       exportPng: (scope) => void objs.exportPng(scope),
-      newWindow: () => void backend.newWindow()
+      newWindow: () => void backend.newWindow(),
+      importPureRef: (folder) => importPur(folder)
     };
   };
+
+  function importPur(folder: string) {
+    void importPureRef(session, folder).then((nodes) => {
+      if (nodes.length) sceneRef.current?.fitItems(nodes);
+    });
+  }
 
   function openMenu(target: ItemNode | GroupNode | null, at: { x: number; y: number }) {
     const a = actions();
@@ -270,6 +278,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         case "reload": return void session.reload(true);
         case "reveal-root": return void backend.reveal("");
         case "arrange": return arrangeBoard.start(null);
+        case "import-pureref": return importPur(sel()[0]?.group.path ?? "");
         case "new-folder": {
           const target = sel()[0]?.group ?? { path: "", name: session.board.rootName };
           return newFolder(target);

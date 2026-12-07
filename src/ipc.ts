@@ -1,5 +1,6 @@
 import type { BoardPayload, LayoutDoc, LoadedThumb, Tier } from "./types";
 import { mockBackend } from "./lib/mockBackend.js";
+import type { PurPlan } from "./lib/pureref";
 
 /** Everything the UI needs from the native side. The browser build (used by
  *  `npm run dev:vite` and the e2e tests) swaps in a generated mock board. */
@@ -20,6 +21,12 @@ export interface Backend {
   /** Undo an import: remove the file it made, if it is unchanged. */
   discardImport(path: string, size: number): Promise<void>;
   createFolder(parent: string, name: string): Promise<string>;
+  /** Choose a PureRef board (.pur) to import; its full path, or null. */
+  pickPureRef(): Promise<string | null>;
+  /** Write a PureRef board's images into a new folder (subfolders per group). */
+  importPureRef(pur: string, toFolder: string): Promise<PurPlan>;
+  /** Undo a PureRef import's folder: remove it while it is empty. */
+  discardFolder(path: string): Promise<void>;
   reveal(path: string): Promise<void>;
   openFile(path: string): Promise<void>;
   /** A thumbnail; reading an online-only file makes the sync app download it. */
@@ -57,6 +64,9 @@ async function tauriBackend(): Promise<Backend> {
     importUrl: (url, toFolder, name) => invoke("import_url", { url, toFolder, name: name ?? null }),
     discardImport: (path, size) => invoke("discard_import", { path, size }),
     createFolder: (parent, name) => invoke("create_folder", { parent, name }),
+    pickPureRef: () => invoke("pick_pureref"),
+    importPureRef: (pur, toFolder) => invoke("import_pureref", { pur, toFolder }),
+    discardFolder: (path) => invoke("discard_folder", { path }),
     reveal: (path) => invoke("reveal", { path }),
     openFile: (path) => invoke("open_file", { path }),
     thumbUrl: url,

@@ -44,6 +44,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &item(app, "locus:reveal-root", "Show Board Folder", Some("CmdOrCtrl+Shift+R"))?,
             &PredefinedMenuItem::separator(app)?,
             &item(app, "locus:new-folder", "New Folder", Some("CmdOrCtrl+Shift+N"))?,
+            &item(app, "locus:import-pureref", "Import PureRef Board…", None)?,
             &PredefinedMenuItem::separator(app)?,
             &PredefinedMenuItem::close_window(app, None)?,
         ],

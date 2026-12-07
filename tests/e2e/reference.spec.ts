@@ -224,3 +224,51 @@ test("compact reference mode hides the toolbar and sidebar, and comes back", asy
   await page.getByTitle(/Leave compact mode/).click();
   await expect(page.locator(".toolbar")).toBeVisible();
 });
+
+test("importing a PureRef board makes a folder per group and keeps the layout", async ({ page }) => {
+  await open(page);
+  const host = (await page.getByTestId("canvas").boundingBox())!;
+  await page.mouse.click(host.x + 6, host.y + host.height - 6, { button: "right" });
+  await page.getByRole("menuitem", { name: "Import PureRef board…" }).click();
+  await expect(page.getByText(/^Imported 9 images into “Forest study”, in 3 folders\. 1 note came along\. 1 drawing left out/)).toBeVisible();
+  await expect(page.getByText("129 images")).toBeVisible();
+  const r = await page.evaluate(() => {
+    const { session } = (window as unknown as { __locus: Hook }).__locus;
+    const at = (k: string) => session.board.items.get(k)!;
+    const birch = session.board.instances.get("Forest study/Trees/birch.jpg") ?? [];
+    const own = session.own.items["Forest study/Trees/birch.jpg"];
+    const oak = at("Forest study/Trees/oak.jpg");
+    const pine = at("Forest study/Trees/pine.jpg");
+    const clearing = at("Forest study/clearing.jpg");
+    const groups = [...session.board.groups.keys()].filter((p) => p.startsWith("Forest study"));
+    return {
+      groups: groups.sort(),
+      instances: birch.length,
+      instCrop: birch[0]?.crop,
+      ownGray: own?.gray,
+      // Same row in PureRef: the two trees' centres line up within a few units.
+      dy: Math.abs(oak.wy + oak.wh / 2 - (pine.wy + pine.wh / 2)),
+      dx: pine.wx + pine.ww / 2 - (oak.wx + oak.ww / 2),
+      clearingW: clearing.ww,
+      // To the right of what was already on the board.
+      right: Math.max(...[...session.board.groups.entries()].filter(([p]) => !p.startsWith("Forest study")).map(([, g]) => g.wx + g.w)),
+      left: Math.min(...[...session.board.items.values()].filter((n) => n.path.startsWith("Forest study")).map((n) => n.wx))
+    };
+  });
+  expect(r.groups).toEqual(["Forest study", "Forest study/Light", "Forest study/Trees", "Forest study/Trees/Bark"]);
+  expect(r.instances).toBe(1);
+  expect(r.instCrop).toEqual([0.3, 0.2, 0.7, 0.8]);
+  expect(r.ownGray).toBe(true);
+  expect(r.dy).toBeLessThan(25);
+  expect(r.dx).toBeCloseTo(320, 0);
+  expect(r.clearingW).toBeCloseTo(640, 0);
+  expect(r.left).toBeGreaterThan(r.right);
+  await expect(page.locator(".note", { hasText: "Forest study" }).first()).toBeAttached();
+
+  // Undo asks, then removes the files and folders it made.
+  await page.keyboard.press("ControlOrMeta+z");
+  await page.getByRole("button", { name: "Remove" }).click();
+  await expect(page.getByText("120 images")).toBeVisible();
+  const left = await page.evaluate(() => [...(window as unknown as { __locus: Hook }).__locus.session.board.groups.keys()].filter((p) => p.startsWith("Forest study")).length);
+  expect(left).toBe(0);
+});

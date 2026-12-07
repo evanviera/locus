@@ -117,3 +117,6 @@ Built Dec 5 2026 (PR on branch `claude/project-thread-yqqkzu`), not released yet
 - [ ] Recently added and modified image filters
 - [ ] Film contact sheets
 - [ ] Limn and Snapback integrations
+
+### Outside the milestones
+- [x] Import PureRef 2 boards (.pur): images become files, groups become folders, layout, crops, grayscale and notes carry over (drawings not yet)

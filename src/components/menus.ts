@@ -8,6 +8,8 @@ import { type AlignEdge, type NormalizeBy, alignItems, distribute, normalize } f
 
 export interface MenuActions {
   isMac: boolean;
+  /** Import a PureRef board (.pur) into this folder. */
+  importPureRef(folder: string): void;
   board: Board;
   /** Full path on this computer for a board-relative path. */
   fullPath(path: string): string;
@@ -227,6 +229,7 @@ export function canvasMenu(a: MenuActions, at?: { x: number; y: number }): MenuE
     { label: a.compact ? "Leave compact mode" : "Compact reference mode", hint: `⇧${MOD(a.isMac)}M`, run: () => a.windowCommand("compact") },
     "-",
     { label: "New folder…", run: () => a.newFolder({ path: "", name: a.board.rootName }) },
+    { label: "Import PureRef board…", run: () => a.importPureRef("") },
     { label: "Show board folder", run: () => a.reveal("") },
     { label: "Rescan folder", hint: `${MOD(a.isMac)}R`, run: a.rescan },
     "-",
