@@ -119,7 +119,7 @@ impl Writer<'_> {
 /// Import the `.pur` file at `pur` into the board folder `to_folder`.
 pub fn import(root: &Path, pur: &Path, to_folder: &str) -> Result<Plan, String> {
     let bytes = fs::read(pur).map_err(|e| format!("Couldn't open {}: {e}", pur.display()))?;
-    let board = pureref::read(&bytes)?;
+    let board = pureref::read(bytes)?;
     if board.images.is_empty() && board.notes.is_empty() {
         return Err("This PureRef board has no images or notes to import".into());
     }
@@ -154,7 +154,21 @@ fn fill(w: &mut Writer, board: &Board, top: &Path, pur_dir: Option<&Path>) -> Re
             steps += 1;
         }
     }
-    let names: HashMap<i64, &str> = board.groups.iter().map(|g| (g.id, g.name.as_str())).collect();
+    // PureRef groups rarely have names; people title them with a note
+    // inside. An unnamed group takes its topmost note's first line as its
+    // folder name, and that note isn't brought over (the folder label says it).
+    let titles = group_titles(board);
+    let names: HashMap<i64, &str> = board
+        .groups
+        .iter()
+        .map(|g| (g.id, if g.name.is_empty() { titles.get(&g.id).map(|(_, t)| t.as_str()).unwrap_or("") } else { g.name.as_str() }))
+        .collect();
+    let used: std::collections::HashSet<i64> = board
+        .groups
+        .iter()
+        .filter(|g| g.name.is_empty() && needed.contains(&g.id))
+        .filter_map(|g| titles.get(&g.id).map(|(id, _)| *id))
+        .collect();
     let mut dirs: HashMap<i64, PathBuf> = HashMap::new();
     fn dir_for(w: &mut Writer, g: i64, top: &Path, parent_of: &HashMap<i64, Option<i64>>, names: &HashMap<i64, &str>, dirs: &mut HashMap<i64, PathBuf>, depth: u32) -> Result<PathBuf, String> {
         if let Some(d) = dirs.get(&g) {
@@ -193,8 +207,8 @@ fn fill(w: &mut Writer, board: &Board, top: &Path, pur_dir: Option<&Path>) -> Re
             None => top.to_path_buf(),
         };
         let mut name = res.source.as_deref().map(base_name).unwrap_or_default();
-        let bytes: Vec<u8> = match &res.data {
-            Some(d) => d.clone(),
+        let bytes: Vec<u8> = match res.embedded.then(|| board.image_bytes(res.id)).flatten() {
+            Some(d) => d,
             None => match res.source.as_deref().and_then(|s| linked_file(s, pur_dir)) {
                 Some(p) => fs::read(&p).map_err(|e| format!("Couldn't copy {}: {e}", p.display()))?,
                 None => {
@@ -235,8 +249,25 @@ fn fill(w: &mut Writer, board: &Board, top: &Path, pur_dir: Option<&Path>) -> Re
             source,
         });
     }
-    w.plan.notes = board.notes.iter().map(|n| PlacedNote { x: n.x, y: n.y, w: n.w, scale: n.scale, text: n.text.clone() }).collect();
+    w.plan.notes = board.notes.iter().filter(|n| !used.contains(&n.id)).map(|n| PlacedNote { x: n.x, y: n.y, w: n.w, scale: n.scale, text: n.text.clone() }).collect();
     Ok(())
+}
+
+/// For each group, its topmost note: (note id, first line).
+fn group_titles(board: &Board) -> HashMap<i64, (i64, String)> {
+    let mut best: HashMap<i64, &pureref::Note> = HashMap::new();
+    for n in &board.notes {
+        let Some(g) = n.group else { continue };
+        if best.get(&g).is_none_or(|b| (n.y, n.x) < (b.y, b.x)) {
+            best.insert(g, n);
+        }
+    }
+    best.into_iter()
+        .filter_map(|(g, n)| {
+            let line = n.text.lines().map(str::trim).find(|l| !l.is_empty())?;
+            Some((g, (n.id, line.to_string())))
+        })
+        .collect()
 }
 
 /// The file a linked PureRef image points at, if it is on this computer.

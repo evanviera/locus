@@ -103,17 +103,27 @@ fn sample_board(dir: &Path) -> Vec<u8> {
     conn.execute(ins, rusqlite::params![-1, 22, Option::<String>::None, id(-50.0, -50.0), 3.0, 1.0, 0]).unwrap();
     conn.execute(ins, rusqlite::params![-1, 23, Option::<String>::None, id(0.0, 0.0), 4.0, 1.0, 0]).unwrap();
     conn.execute(ins, rusqlite::params![-1, 30, Option::<String>::None, id(10.0, 400.0), 7.0, 1.0, 0]).unwrap();
+    // An unnamed group titled by a note inside it (as people do in PureRef).
+    conn.execute(ins, rusqlite::params![-1, 13, Option::<String>::None, id(0.0, 1000.0), 0.0, 1.0, 0]).unwrap();
+    conn.execute(ins, rusqlite::params![13, 24, Option::<String>::None, id(0.0, 100.0), 8.0, 1.0, 0]).unwrap();
+    conn.execute(ins, rusqlite::params![13, 31, Option::<String>::None, id(0.0, 0.0), 9.0, 1.0, 0]).unwrap();
     let ins_ii = "INSERT INTO items_images (image, id, image_transform, image_bounds, flags) VALUES (?1, ?2, ?3, ?4, ?5)";
     let half = |w: f64, h: f64| qtransform([1.0, 0.0, 0.0, 1.0, -w / 2.0, -h / 2.0]);
     // Crop the left half of the red image: pixels 0..20 × 0..20.
     conn.execute(ins_ii, rusqlite::params![0, 20, half(40.0, 20.0), qrect_path(-20.0, -10.0, 0.0, 10.0), 3]).unwrap();
     conn.execute(ins_ii, rusqlite::params![0, 21, half(40.0, 20.0), qrect_path(-20.0, -10.0, 20.0, 10.0), 1]).unwrap();
     conn.execute(ins_ii, rusqlite::params![1, 22, half(10.0, 10.0), qrect_path(-5.0, -5.0, 5.0, 5.0), 1]).unwrap();
+    conn.execute(ins_ii, rusqlite::params![1, 24, half(10.0, 10.0), qrect_path(-5.0, -5.0, 5.0, 5.0), 1]).unwrap();
     conn.execute(ins_ii, rusqlite::params![2, 23, half(8.0, 8.0), qrect_path(-4.0, -4.0, 4.0, 4.0), 1]).unwrap();
-    conn.execute("INSERT INTO items_groups (id, lock_mode) VALUES (10, 1), (11, 1), (12, 1)", []).unwrap();
+    conn.execute("INSERT INTO items_groups (id, lock_mode) VALUES (10, 1), (11, 1), (12, 1), (13, 1)", []).unwrap();
     conn.execute(
         "INSERT INTO items_notes (id, text, fixed_size, style) VALUES (30, ?1, NULL, 0)",
         ["<!DOCTYPE HTML><html><head><style>p{}</style></head><body><p>Look at the <b>light</b> &amp; shadow</p><p>second line</p></body></html>"],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO items_notes (id, text, fixed_size, style) VALUES (31, ?1, NULL, 0)",
+        ["<html><body><p>MOOD / Rooftops</p><p>more words</p></body></html>"],
     )
     .unwrap();
     drop(conn);
@@ -136,21 +146,21 @@ fn affine_composes_inner_first() {
 fn reads_container_and_refuses_other_formats() {
     let dir = tempfile::tempdir().unwrap();
     let file = sample_board(dir.path());
-    assert!(pureref::database(&file).unwrap().starts_with(b"SQLite format 3\0"));
+    assert!(pureref::database(file.clone()).unwrap().starts_with(b"SQLite format 3\0"));
     let mut old = qstring("1.10");
     old.extend([0u8; 64]);
-    assert!(pureref::database(&old).unwrap_err().contains("PureRef 1"));
-    assert!(pureref::database(b"\x89PNG\r\n").is_err());
-    assert!(pureref::database(&file[..file.len() - 10]).is_err());
+    assert!(pureref::database(old).unwrap_err().contains("PureRef 1"));
+    assert!(pureref::database(b"\x89PNG\r\n".to_vec()).is_err());
+    assert!(pureref::database(file[..file.len() - 10].to_vec()).is_err());
 }
 
 #[test]
 fn reads_groups_images_and_notes() {
     let dir = tempfile::tempdir().unwrap();
-    let board = pureref::read(&sample_board(dir.path())).unwrap();
+    let board = pureref::read(sample_board(dir.path())).unwrap();
     let names: Vec<_> = board.groups.iter().map(|g| (g.id, g.parent, g.name.as_str())).collect();
-    assert_eq!(names, vec![(10, None, "Heroes"), (11, Some(10), "Faces/Close"), (12, None, "Empty")]);
-    assert_eq!(board.images.len(), 4);
+    assert_eq!(names, vec![(10, None, "Heroes"), (11, Some(10), "Faces/Close"), (12, None, "Empty"), (13, None, "")]);
+    assert_eq!(board.images.len(), 5);
     let red = board.images.iter().find(|i| i.id == 20).unwrap();
     assert_eq!(red.group, Some(11));
     // Crop keeps pixels 0..20 of 40 wide; shown width = 20 px × scale 2.
@@ -170,7 +180,8 @@ fn reads_groups_images_and_notes() {
     let loose = board.images.iter().find(|i| i.id == 22).unwrap();
     assert_eq!(loose.group, None);
     assert_eq!((loose.cx, loose.cy, loose.w), (-50.0, -50.0, 10.0));
-    assert_eq!(board.notes.len(), 1);
+    assert_eq!(board.notes.len(), 2);
+    assert_eq!(board.notes[1].group, Some(13));
     assert_eq!(board.notes[0].text, "Look at the light & shadow\nsecond line");
     assert_eq!((board.notes[0].x, board.notes[0].y), (10.0, 400.0));
     // Back to front.
@@ -189,18 +200,21 @@ fn imports_files_into_folders_by_group() {
     let plan = pureref_import::import(&root, &pur, "refs").unwrap();
     assert_eq!(plan.folder, "refs/My Board");
     // Folders only for groups with images; "/" in a name is replaced.
-    assert_eq!(plan.folders, vec!["refs/My Board/Heroes/Faces Close", "refs/My Board/Heroes", "refs/My Board"]);
+    // An unnamed group is named after its title note.
+    assert_eq!(plan.folders, vec!["refs/My Board/MOOD Rooftops", "refs/My Board/Heroes/Faces Close", "refs/My Board/Heroes", "refs/My Board"]);
     let files: Vec<&str> = plan.files.iter().map(|f| f.path.as_str()).collect();
-    assert_eq!(files, vec!["refs/My Board/sky.png", "refs/My Board/Heroes/Faces Close/red face.png"]);
+    assert_eq!(files, vec!["refs/My Board/sky.png", "refs/My Board/Heroes/Faces Close/red face.png", "refs/My Board/MOOD Rooftops/sky.png"]);
     assert_eq!(fs::read(root.join("refs/My Board/sky.png")).unwrap(), png(10, 10, [0, 0, 255]));
     assert!(!root.join("refs/My Board/Empty").exists());
     // Both uses of the red image point at its one file; the web address is kept.
-    assert_eq!(plan.items.len(), 3);
+    assert_eq!(plan.items.len(), 4);
     assert_eq!(plan.items.iter().filter(|i| i.path.ends_with("red face.png")).count(), 2);
-    let sky = plan.items.iter().find(|i| i.path.ends_with("sky.png")).unwrap();
+    let sky = plan.items.iter().find(|i| i.path == "refs/My Board/sky.png").unwrap();
     assert_eq!(sky.source.as_deref(), Some("https://example.com/sky.png?x=1"));
     assert_eq!(plan.missing, vec!["/nowhere/missing.png"]);
+    // The title note became the folder's name, so only the other note comes along.
     assert_eq!(plan.notes.len(), 1);
+    assert!(plan.notes[0].text.starts_with("Look at"));
 
     // Importing again never overwrites: a second top folder.
     let again = pureref_import::import(&root, &pur, "refs").unwrap();
@@ -251,12 +265,12 @@ fn real_boards() {
     let mut paths: Vec<_> = fs::read_dir(dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "pur")).collect();
     paths.sort();
     for p in paths {
-        match pureref::read(&fs::read(&p).unwrap()) {
+        match pureref::read(fs::read(&p).unwrap()) {
             Ok(b) => {
                 println!("{}: {} groups, {} images, {} notes, {} drawings", p.display(), b.groups.len(), b.images.len(), b.notes.len(), b.drawings);
                 for g in &b.groups { println!("   group {:?}", g); }
                 for i in &b.images { println!("   image {} res {} group {:?} c=({:.1},{:.1}) w={:.1} rot={:.1} fx={} crop={:?} gray={} op={}", i.id, i.res, i.group, i.cx, i.cy, i.w, i.rot, i.fx, i.crop, i.gray, i.opacity); }
-                for r in &b.resources { println!("   res {} {:?} {}x{} data={}", r.id, r.source, r.width, r.height, r.data.as_ref().map(|d| d.len()).unwrap_or(0)); }
+                for r in &b.resources { println!("   res {} {:?} {}x{} embedded={}", r.id, r.source, r.width, r.height, r.embedded); }
                 for n in &b.notes { println!("   note ({:.1},{:.1}) w={:?} {:?}", n.x, n.y, n.w, n.text); }
             }
             Err(e) => println!("{}: ERROR {e}", p.display()),

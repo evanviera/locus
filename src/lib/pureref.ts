@@ -145,6 +145,8 @@ function summary(plan: PurPlan, where: string): string {
 export async function importPureRef(session: Session, folder: string, chosen?: string): Promise<ItemNode[]> {
   const pur = chosen ?? (await session.backend.pickPureRef());
   if (!pur) return [];
+  // Big boards take a moment to write out.
+  session.onNotice(`Importing ${pur.split(/[\\/]/).pop()}…`);
   let plan: PurPlan;
   let made: { notes: string[]; instances: string[] } = { notes: [], instances: [] };
   const run = async (): Promise<ItemNode[] | null> => {

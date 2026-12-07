@@ -61,8 +61,8 @@ pub struct Image {
 #[derive(Debug, Clone, Serialize)]
 pub struct Resource {
     pub id: i64,
-    #[serde(skip)]
-    pub data: Option<Vec<u8>>,
+    /// The image's bytes are in the board (else it links to `source`).
+    pub embedded: bool,
     /// Where the image came from (a path or a web address), if known.
     pub source: Option<String>,
     pub width: u32,
@@ -72,6 +72,7 @@ pub struct Resource {
 /// A text note, top-left in world units.
 #[derive(Debug, Clone, Serialize)]
 pub struct Note {
+    pub id: i64,
     pub group: Option<i64>,
     pub x: f64,
     pub y: f64,
@@ -83,7 +84,7 @@ pub struct Note {
     pub z: f64,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Default, Serialize)]
 pub struct Board {
     pub groups: Vec<Group>,
     pub images: Vec<Image>,
@@ -91,6 +92,36 @@ pub struct Board {
     pub notes: Vec<Note>,
     /// Drawings on the board (not imported).
     pub drawings: usize,
+    /// The unpacked database, for reading image bytes one at a time.
+    #[serde(skip)]
+    db: Option<Db>,
+}
+
+/// A private temporary copy of the board's database, removed when dropped.
+struct Db {
+    conn: Connection,
+    path: PathBuf,
+}
+
+impl Drop for Db {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+impl Board {
+    /// The encoded bytes of an embedded image (read on demand: boards can
+    /// hold gigabytes of images).
+    pub fn image_bytes(&self, res: i64) -> Option<Vec<u8>> {
+        let db = self.db.as_ref()?;
+        db.conn
+            .query_row("SELECT data FROM images WHERE id = ?1", [res], |r| match r.get_ref(0)? {
+                ValueRef::Blob(b) if !b.is_empty() => Ok(Some(b.to_vec())),
+                _ => Ok(None),
+            })
+            .ok()
+            .flatten()
+    }
 }
 
 // ---------------------------------------------------------------- container
@@ -148,8 +179,20 @@ impl<'a> Reader<'a> {
     }
 }
 
-/// Put the SQLite database back together from a `.pur` file.
-pub fn database(file: &[u8]) -> Result<Vec<u8>, String> {
+/// Put the SQLite database back together from a `.pur` file, in place.
+pub fn database(mut file: Vec<u8>) -> Result<Vec<u8>, String> {
+    let (n, h) = layout(&file)?;
+    let _ = n;
+    file.drain(..h);
+    file.rotate_right(h);
+    if !file.starts_with(b"SQLite format 3\0") {
+        return Err("This PureRef board is damaged or incomplete".into());
+    }
+    Ok(file)
+}
+
+/// The database length and header length of a `.pur` file.
+fn layout(file: &[u8]) -> Result<(usize, usize), String> {
     let mut r = Reader::new(file);
     let version = r.qstring().ok_or(NOT_PUREREF)?;
     let major: u32 = version.split('.').next().and_then(|m| m.parse().ok()).ok_or(NOT_PUREREF)?;
@@ -170,13 +213,7 @@ pub fn database(file: &[u8]) -> Result<Vec<u8>, String> {
     if n < h || n > file.len() || file.len() - n != h {
         return Err("This PureRef board is damaged or incomplete".into());
     }
-    let mut db = Vec::with_capacity(n);
-    db.extend_from_slice(&file[n..]);
-    db.extend_from_slice(&file[h..n]);
-    if !db.starts_with(b"SQLite format 3\0") {
-        return Err("This PureRef board is damaged or incomplete".into());
-    }
-    Ok(db)
+    Ok((n, h))
 }
 
 // ------------------------------------------------------------ cell values
@@ -327,14 +364,23 @@ struct Row {
 }
 
 /// Read a PureRef 2 board from the bytes of a `.pur` file.
-pub fn read(file: &[u8]) -> Result<Board, String> {
+pub fn read(file: Vec<u8>) -> Result<Board, String> {
     let db = database(file)?;
     // rusqlite opens files; a private temporary copy keeps this simple.
     let tmp = temp_path();
     std::fs::write(&tmp, &db).map_err(|e| e.to_string())?;
-    let result = read_db(&tmp);
-    let _ = std::fs::remove_file(&tmp);
-    result.map_err(|e| format!("Couldn't read this PureRef board ({e})"))
+    drop(db);
+    let conn = match Connection::open_with_flags(&tmp, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX) {
+        Ok(c) => c,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(format!("Couldn't read this PureRef board ({e})"));
+        }
+    };
+    let db = Db { conn, path: tmp };
+    let mut board = read_db(&db.conn).map_err(|e| format!("Couldn't read this PureRef board ({e})"))?;
+    board.db = Some(db);
+    Ok(board)
 }
 
 fn temp_path() -> PathBuf {
@@ -345,8 +391,7 @@ fn temp_path() -> PathBuf {
     std::env::temp_dir().join(format!("locus-pureref-{}-{t}-{n}.sqlite", std::process::id()))
 }
 
-fn read_db(path: &std::path::Path) -> rusqlite::Result<Board> {
-    let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
+fn read_db(conn: &Connection) -> rusqlite::Result<Board> {
     let mut rows: HashMap<i64, Row> = HashMap::new();
     {
         let mut q = conn.prepare("SELECT id, parent, name, transform, z, opacity, locked FROM items")?;
@@ -411,18 +456,15 @@ fn read_db(path: &std::path::Path) -> rusqlite::Result<Board> {
     }
 
     {
-        let mut q = conn.prepare("SELECT id, source_type, source, origin, data, width, height FROM images")?;
+        let mut q = conn.prepare("SELECT id, source_type, source, origin, length(data) > 0, width, height FROM images")?;
         let mut it = q.query([])?;
         while let Some(r) = it.next()? {
-            let data = match r.get_ref(4)? {
-                ValueRef::Blob(b) if !b.is_empty() => Some(b.to_vec()),
-                _ => None,
-            };
+            let embedded = r.get::<_, Option<bool>>(4).ok().flatten().unwrap_or(false);
             let source: Option<String> = r.get::<_, Option<String>>(2).ok().flatten().filter(|s| !s.is_empty());
             let origin: Option<String> = r.get::<_, Option<String>>(3).ok().flatten().filter(|s| !s.is_empty());
             board.resources.push(Resource {
                 id: r.get(0)?,
-                data,
+                embedded,
                 source: source.or(origin),
                 width: r.get::<_, Option<i64>>(5).ok().flatten().unwrap_or(0).max(0) as u32,
                 height: r.get::<_, Option<i64>>(6).ok().flatten().unwrap_or(0).max(0) as u32,
@@ -473,7 +515,7 @@ fn read_db(path: &std::path::Path) -> rusqlite::Result<Board> {
             let scale = (t.a * t.a + t.b * t.b).sqrt();
             let fixed = cell_bytes(r.get_ref(2)?).and_then(|b| size(&b)).filter(|s| s.0 > 0.0);
             let (x, y) = t.apply(0.0, 0.0);
-            board.notes.push(Note { group: group_of(id), x, y, w: fixed.map(|s| s.0 * scale), scale, text, z: row.z });
+            board.notes.push(Note { id, group: group_of(id), x, y, w: fixed.map(|s| s.0 * scale), scale, text, z: row.z });
         }
     }
     board.drawings = ids("items_drawings").map(|v| v.len()).unwrap_or(0);
