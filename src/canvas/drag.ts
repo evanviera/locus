@@ -6,10 +6,14 @@ import { type Rect, anchorFor, dropTargetAt } from "./picking.js";
 import type { Scene } from "./scene";
 import { type SnapTargets, snapBox, snapTargets } from "./snap.js";
 import { selectionBounds } from "./overlay.js";
+import { descendants } from "../lib/tree.js";
 
 // Pointer input on the canvas: what a press grabs (an image, a group's name,
 // a handle, the crop, empty canvas), dragging it, and what letting go does.
 // Moved out of scene.ts to keep it small; these work on the scene's state.
+
+/** How long the pointer rests on a folder before a drop would move files into it. */
+export const DROP_DWELL = 450;
 
 export type Drag =
   | { kind: "pan"; sx: number; sy: number; cx: number; cy: number }
@@ -19,15 +23,20 @@ export type Drag =
       noDrop?: boolean;
       snap?: SnapTargets | null;
       box0?: { x0: number; y0: number; x1: number; y1: number };
+      /** The folder under the pointer, and the timer that lights it up once the pointer rests there. */
+      cand?: GroupNode | null;
+      dwell?: ReturnType<typeof setTimeout>;
     }
-  | { kind: "group"; g: GroupNode; sx: number; sy: number; ox: number; oy: number; before: Snapshot; moved: boolean }
+  | { kind: "group"; g: GroupNode; sx: number; sy: number; starts: Map<GroupNode, { x: number; y: number }>; before: Snapshot; moved: boolean }
   | { kind: "scale"; items: ItemNode[]; before: Snapshot; ax: number; ay: number; d0: number; starts: Map<ItemNode, { cx: number; cy: number; w: number }>; moved?: boolean }
   | { kind: "rotate"; it: ItemNode; before: Snapshot; a0: number; r0: number; moved?: boolean }
   | { kind: "marquee"; sx: number; sy: number; additive: boolean };
 
 export function startGroupDrag(s: Scene, g: GroupNode, w: { x: number; y: number }) {
   pinAll(s.board!);
-  s.drag = { kind: "group", g, sx: w.x, sy: w.y, ox: g.x, oy: g.y, before: snapshot([], [g]), moved: false };
+  // Everything inside the folder comes along.
+  const all = [g, ...descendants(g)];
+  s.drag = { kind: "group", g, sx: w.x, sy: w.y, starts: new Map(all.map((n) => [n, { x: n.x, y: n.y }])), before: snapshot([], all), moved: false };
 }
 
 function startItemsDrag(s: Scene, w: { x: number; y: number }, items: ItemNode[], noDrop: boolean) {
@@ -39,6 +48,10 @@ function startItemsDrag(s: Scene, w: { x: number; y: number }, items: ItemNode[]
 
 export function onDown(s: Scene, e: PointerEvent) {
   if (!s.board) return;
+  // A press anywhere on the canvas ends editing a note (folder names and
+  // handles keep the pointer, so the note wouldn't lose focus by itself).
+  const active = document.activeElement as HTMLElement | null;
+  if (active?.classList.contains("note-edit")) active.blur();
   const p = s.local(e);
   const w = s.toWorld(p.x, p.y);
   const target = e.target as HTMLElement;
@@ -145,7 +158,7 @@ export function onMove(s: Scene, e: PointerEvent) {
       if (!d.before) {
         // First real movement: remember where every frame was (drop
         // targets are judged against those), then lift the images on top.
-        d.frames = new Map(s.board.drawGroups.map((g) => [g, { x0: g.wx, y0: g.wy, x1: g.wx + g.w, y1: g.wy + g.h }]));
+        d.frames = new Map(s.board.drawGroups.filter((g) => !g.hidden).map((g) => [g, { x0: g.wx, y0: g.wy, x1: g.wx + g.w, y1: g.wy + g.h }]));
         d.before = beforeEdit(s.board, [...d.starts.keys()]);
         for (const it of d.starts.keys()) freeze(it.group);
         const lifted = [...d.starts.keys()].sort((a, b) => a.order - b.order);
@@ -181,15 +194,31 @@ export function onMove(s: Scene, e: PointerEvent) {
         touched.add(it.group);
       }
       // Instances never move their file, so they have no drop target.
-      s.dropTarget = d.noDrop || moving.some((it) => it.inst) ? null : dropTargetAt(d.frames!, moving, w);
+      // A folder lights up as a drop target only once the pointer rests on
+      // it, so passing over frames while arranging doesn't flash them.
+      const cand = d.noDrop || moving.some((it) => it.inst) ? null : dropTargetAt(d.frames!, moving, w);
+      if (cand !== d.cand) {
+        d.cand = cand;
+        s.dropTarget = null;
+        clearTimeout(d.dwell);
+        if (cand) {
+          d.dwell = setTimeout(() => {
+            if (s.drag !== d || d.cand !== cand) return;
+            s.dropTarget = cand;
+            s.invalidate();
+          }, DROP_DWELL);
+        }
+      }
       break;
     }
     case "group": {
       if (!d.moved && Math.hypot(w.x - d.sx, w.y - d.sy) * s.cam.zoom < 4) return;
       d.moved = true;
-      d.g.x = d.ox + (w.x - d.sx);
-      d.g.y = d.oy + (w.y - d.sy);
-      touched.add(d.g);
+      for (const [n, st] of d.starts) {
+        n.x = st.x + (w.x - d.sx);
+        n.y = st.y + (w.y - d.sy);
+        touched.add(n);
+      }
       break;
     }
     case "scale": {
@@ -224,7 +253,8 @@ export function onMove(s: Scene, e: PointerEvent) {
       return;
     }
   }
-  for (const g of touched) layoutGroup(g);
+  // Innermost first, so each folder's frame takes in its subfolders' new frames.
+  for (const g of [...touched].sort((a, b) => b.depth - a.depth)) layoutGroup(g);
   s.invalidate();
 }
 
@@ -236,6 +266,7 @@ export function onUp(s: Scene, e: PointerEvent) {
   const d = s.drag;
   s.drag = null;
   s.guides = { x: [], y: [] };
+  if (d?.kind === "items") clearTimeout(d.dwell);
   if (!d || !s.board) return;
   const p = s.local(e);
   const board = s.board;

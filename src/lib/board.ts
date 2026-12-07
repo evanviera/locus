@@ -1,11 +1,14 @@
 import type { Crop, GroupMode, GroupRec, ImageEntry, InstanceRec, ItemRec, MergedLayout, ScanResult } from "../types";
-import { justify, skyline } from "./pack.js";
+import { justify } from "./pack.js";
+import { frameAll, frameOne, linkTree, placeFresh } from "./tree.js";
 import { cropRatio, validCrop } from "./crop.js";
 
-// The board model: one free-floating group per folder that holds files, all on
-// one infinite canvas. Folders without files of their own are skipped (their
-// subfolders show up as groups with a path label). Images live anywhere: a
-// group's frame is drawn around wherever its images are. Item positions are
+// The board model: one group per folder that holds files (or holds folders
+// that do), all on one infinite canvas. Folders nest as they do on disk: a
+// folder's frame is drawn around its own images and around its subfolders'
+// frames, and moving a folder moves everything inside it (see tree.ts). The
+// board folder's own loose files are a group of their own at the top level.
+// Images live anywhere: a group's frame is drawn around wherever they are. Item positions are
 // stored relative to the group's origin, so dragging a group moves its images
 // and a folder moved on disk keeps its arrangement.
 //
@@ -97,7 +100,7 @@ export interface GroupNode {
   /** Frame top-left in world space. */
   wx: number;
   wy: number;
-  /** Files in this folder. */
+  /** Files in this folder and every folder inside it. */
   total: number;
   autoPlaced?: boolean;
   /** Width an auto group keeps for this session, so learning image shapes or
@@ -109,6 +112,16 @@ export interface GroupNode {
   sort: ItemSort;
   /** Folded to its name (personal): its images aren't drawn. */
   collapsed?: boolean;
+  /** The folder this one is in (null at the top level), and its subfolders. */
+  parent: GroupNode | null;
+  children: GroupNode[];
+  depth: number;
+  /** Inside a folded folder: nothing of it is drawn. */
+  hidden?: boolean;
+  /** Folded itself or inside a folded folder: its images aren't drawn. */
+  folded?: boolean;
+  /** Being placed by `placeFresh`: left out of its parent's frame for now. */
+  pending?: boolean;
 }
 
 /** Height of a collapsed folder: its name strip and a thin frame. */
@@ -222,7 +235,7 @@ export function buildBoard(
         path, name: path ? path.split("/").pop()! : rootName, label: path ? path.split("/").join("  /  ") : rootName,
         items: [], index: 0, mode: "auto", hasRec: false,
         x: 0, y: 0, w: 0, h: 0, lx: 0, ly: 0, wx: 0, wy: 0, total: 0,
-        pad: PAD, gap: GAP, sort: "name"
+        pad: PAD, gap: GAP, sort: "name", parent: null, children: [], depth: 0
       };
       groups.set(path, g);
     }
@@ -242,6 +255,10 @@ export function buildBoard(
     maxZ = Math.max(maxZ, item.z);
     g.items.push(item);
     items.set(img.path, item);
+  }
+  // Folders that hold only folders still get a frame, so nesting shows.
+  for (const p of [...groups.keys()]) {
+    for (let q = parentOf(p); p && q; q = parentOf(q)) ensure(q);
   }
   const board: Board = { rootName, groups, items, instances: new Map(), drawGroups: [], drawItems: [], maxZ };
   for (const [id, rec] of Object.entries(layout.instances ?? {})) {
@@ -275,9 +292,14 @@ export function buildBoard(
   order.forEach((g, i) => {
     g.index = i;
     g.total = g.items.length;
-    g.collapsed = collapsed.has(g.path) && g.items.length > 0;
   });
   board.groups = new Map(order.map((g) => [g.path, g]));
+  linkTree(order);
+  for (let i = order.length - 1; i >= 0; i -= 1) {
+    const g = order[i];
+    g.total = g.items.length + g.children.reduce((n, c) => n + c.total, 0);
+  }
+  for (const g of order) g.collapsed = collapsed.has(g.path) && (g.items.length > 0 || g.children.length > 0);
   board.drawGroups = order;
   board.maxZ = maxZ;
   layoutBoard(board);
@@ -296,7 +318,7 @@ function naturalWidth(g: GroupNode): number {
   return Math.max(Math.sqrt(area * 1.4), Math.min(row, ROW_H * 3), ROW_H);
 }
 
-function extent(it: ItemNode) {
+export function extent(it: ItemNode) {
   const h = it.w / it.aspect;
   const a = (it.rot * Math.PI) / 180;
   const ex = (Math.abs(Math.cos(a)) * it.w + Math.abs(Math.sin(a)) * h) / 2;
@@ -345,12 +367,10 @@ function sizeGroup(g: GroupNode) {
       });
     }
   }
-  frameGroup(g);
 }
 
-/** Outer box = the name strip on top, then the frame: everything in the
- *  group plus its padding. `wy`/`h` cover both; the frame starts at `wy + LABEL`. */
-function frameGroup(g: GroupNode) {
+/** Own images' extent relative to the group origin, or null if it has none. */
+export function ownBounds(g: GroupNode): { x0: number; y0: number; x1: number; y1: number } | null {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const it of g.items) {
     const e = extent(it);
@@ -359,17 +379,7 @@ function frameGroup(g: GroupNode) {
     y0 = Math.min(y0, e.cy - e.ey);
     y1 = Math.max(y1, e.cy + e.ey);
   }
-  if (x0 === Infinity) {
-    // An empty folder made this session: a drop zone.
-    x0 = 0;
-    y0 = 0;
-    x1 = ROW_H * 1.6;
-    y1 = ROW_H * 0.6;
-  }
-  g.lx = x0 - g.pad;
-  g.ly = y0 - g.pad - LABEL;
-  g.w = x1 - x0 + g.pad * 2;
-  g.h = y1 - y0 + g.pad * 2 + LABEL;
+  return x0 === Infinity ? null : { x0, y0, x1, y1 };
 }
 
 export function placeItemWorld(it: ItemNode) {
@@ -390,53 +400,23 @@ export function placeItemWorld(it: ItemNode) {
 }
 
 function placeGroupWorld(g: GroupNode) {
-  g.wx = g.x + g.lx;
-  g.wy = g.y + g.ly;
   for (const it of g.items) placeItemWorld(it);
-}
-
-/** Groups without a stored place go below everything that has one (or, on a
- *  fresh board, are packed into a screen-shaped block). */
-function placeNewGroups(board: Board) {
-  const fresh = board.drawGroups.filter((g) => !g.hasRec);
-  if (!fresh.length) return;
-  const placed = board.drawGroups.filter((g) => g.hasRec);
-  const sizes = fresh.map((g) => ({ w: g.w, h: g.h }));
-  const widest = Math.max(...sizes.map((s) => s.w));
-  let ox = 0;
-  let oy = 0;
-  let width: number;
-  if (placed.length) {
-    let x0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const g of placed) {
-      x0 = Math.min(x0, g.x + g.lx);
-      x1 = Math.max(x1, g.x + g.lx + g.w);
-      y1 = Math.max(y1, g.y + g.ly + g.h);
-    }
-    ox = x0;
-    oy = y1 + GROUP_GAP;
-    width = Math.max(x1 - x0, widest);
-  } else {
-    const area = sizes.reduce((a, s) => a + (s.w + GROUP_GAP) * (s.h + GROUP_GAP), 0);
-    width = Math.max(widest, Math.sqrt(area * 1.6));
-  }
-  const packed = skyline(sizes, width, GROUP_GAP);
-  fresh.forEach((g, i) => {
-    g.x = ox + packed.boxes[i].x - g.lx;
-    g.y = oy + packed.boxes[i].y - g.ly;
-  });
 }
 
 /** Recompute every group and every world position. O(images); about a
  *  millisecond for a few thousand. */
 export function layoutBoard(board: Board) {
-  for (const g of board.drawGroups) sizeGroup(g);
-  placeNewGroups(board);
+  for (const g of board.drawGroups) {
+    g.hidden = g.parent ? !!g.parent.folded : false;
+    g.folded = !!g.collapsed || g.hidden;
+    sizeGroup(g);
+  }
+  placeFresh(board);
+  frameAll(board);
   const all: ItemNode[] = [];
   for (const g of board.drawGroups) {
     placeGroupWorld(g);
-    if (g.collapsed) g.h = COLLAPSED_H;
-    else for (const it of g.items) all.push(it);
+    if (!g.folded) for (const it of g.items) all.push(it);
   }
   // Stable: equal z keeps folder order.
   all.sort((a, b) => a.z - b.z);
@@ -445,11 +425,11 @@ export function layoutBoard(board: Board) {
   board.maxZ = all.length ? all[all.length - 1].z : 0;
 }
 
-/** Cheap update for one group while dragging: frame and world positions only. */
+/** Cheap update for one group while dragging: world positions, then its
+ *  frame and the frames of the folders it is in. */
 export function layoutGroup(g: GroupNode) {
-  frameGroup(g);
   placeGroupWorld(g);
-  if (g.collapsed) g.h = COLLAPSED_H;
+  for (let a: GroupNode | null = g; a; a = a.parent) frameOne(a);
 }
 
 /** Give every group a stored place, so nothing moves on its own once the
@@ -535,7 +515,7 @@ const contains = (g: GroupNode, x: number, y: number) => x >= g.wx && x <= g.wx 
 export function groupAt(board: Board, x: number, y: number): GroupNode | null {
   let hit: GroupNode | null = null;
   for (const g of board.drawGroups) {
-    if (contains(g, x, y) && (!hit || g.w * g.h < hit.w * hit.h)) hit = g;
+    if (!g.hidden && contains(g, x, y) && (!hit || g.w * g.h < hit.w * hit.h)) hit = g;
   }
   return hit;
 }
@@ -546,7 +526,7 @@ export function groupAt(board: Board, x: number, y: number): GroupNode | null {
 export function headerAt(board: Board, x: number, y: number): GroupNode | null {
   let hit: GroupNode | null = null;
   for (const g of board.drawGroups) {
-    if (x >= g.wx && x <= g.wx + g.w && y >= g.wy && y <= g.wy + LABEL + g.pad && (!hit || g.w * g.h < hit.w * hit.h)) hit = g;
+    if (!g.hidden && x >= g.wx && x <= g.wx + g.w && y >= g.wy && y <= g.wy + LABEL + g.pad && (!hit || g.w * g.h < hit.w * hit.h)) hit = g;
   }
   return hit;
 }
@@ -575,6 +555,7 @@ export function itemAt(board: Board, x: number, y: number): ItemNode | null {
 export function boardBounds(board: Board) {
   let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
   for (const g of board.drawGroups) {
+    if (g.hidden) continue;
     x0 = Math.min(x0, g.wx);
     y0 = Math.min(y0, g.wy);
     x1 = Math.max(x1, g.wx + g.w);

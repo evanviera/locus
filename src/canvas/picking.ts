@@ -1,5 +1,6 @@
 import type { GroupNode, ItemNode } from "../lib/board";
 import { selectionBounds } from "./overlay.js";
+import { isAncestor } from "../lib/tree.js";
 
 // Geometry for dragging: where a scale grows from, and which folder a drop lands in.
 
@@ -21,11 +22,15 @@ export function anchorFor(sel: ItemNode[], corner: string) {
 }
 
 /** The folder the dragged images would move into: the smallest frame under
- *  the pointer (as frames were when the drag began), unless that is their own. */
+ *  the pointer (as frames were when the drag began), unless that is their own.
+ *  A folder that holds theirs never counts: its frame is all around them, so
+ *  arranging inside a nested folder would keep offering to move files up. */
 export function dropTargetAt(frames: Map<GroupNode, Rect>, items: ItemNode[], w: { x: number; y: number }): GroupNode | null {
   let hit: GroupNode | null = null;
   let area = Infinity;
+  const holds = (g: GroupNode) => items.some((it) => isAncestor(g, it.group));
   for (const [g, r] of frames) {
+    if (holds(g)) continue;
     if (w.x < r.x0 || w.x > r.x1 || w.y < r.y0 || w.y > r.y1) continue;
     const a = (r.x1 - r.x0) * (r.y1 - r.y0);
     if (a < area) {

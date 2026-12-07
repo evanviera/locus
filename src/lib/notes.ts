@@ -45,10 +45,13 @@ export function renderNote(text: string): string {
 export function notePlace(board: Board, rec: NoteRec): { x: number; y: number; w: number } | null {
   if (!rec.attach) return { x: rec.x, y: rec.y, w: rec.w };
   const it = board.items.get(rec.attach);
-  if (!it || it.group.collapsed) return null;
+  if (!it || it.group.folded) return null;
   return { x: it.minX, y: it.maxY + CAPTION_GAP, w: Math.max(it.maxX - it.minX, 60) };
 }
 
-export function newNote(x: number, y: number, attach?: string): NoteRec {
-  return { kind: "note", x: Math.round(x), y: Math.round(y), w: NOTE_W, size: NOTE_SIZE, text: "", ...(attach ? { attach } : {}) };
+/** A new note; zoomed far out, it is made big enough to read at that zoom. */
+export function newNote(x: number, y: number, attach?: string, zoom = 1): NoteRec {
+  const scale = Math.max(1, 14 / NOTE_SIZE / zoom);
+  const size = Math.round(NOTE_SIZE * scale);
+  return { kind: "note", x: Math.round(x), y: Math.round(y), w: Math.round(NOTE_W * scale), size, text: "", ...(attach ? { attach } : {}) };
 }

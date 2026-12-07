@@ -30,12 +30,14 @@ async function groupCenter(page: Page, path: string) {
   }, path);
 }
 
-async function drag(page: Page, from: { x: number; y: number }, to: { x: number; y: number }, alt = false) {
+async function drag(page: Page, from: { x: number; y: number }, to: { x: number; y: number }, alt = false, hold = 0) {
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
   if (alt) await page.keyboard.down("Alt");
   await page.mouse.move(from.x + 10, from.y + 10, { steps: 3 });
   await page.mouse.move(to.x, to.y, { steps: 10 });
+  // A folder only takes a drop once the pointer has rested on it.
+  if (hold) await page.waitForTimeout(hold);
   await page.mouse.up();
   if (alt) await page.keyboard.up("Alt");
 }
@@ -46,8 +48,15 @@ test("shows each folder with files as a group, and skips empty folders", async (
   const nav = page.getByRole("navigation", { name: "Folders" });
   await expect(nav.getByRole("button", { name: /Seq 020/ })).toBeVisible();
   await expect(nav.getByRole("button", { name: /Exports/ })).toHaveCount(0);
-  // "Characters" only holds other folders, so it isn't a group of its own.
-  await expect(nav.getByRole("button", { name: /^Characters\s*\d/ })).toHaveCount(0);
+  // "Characters" only holds other folders; it still gets a frame around them.
+  await expect(nav.getByRole("button", { name: /^Characters\s*\d/ })).toHaveCount(1);
+  const inside = await page.evaluate(() => {
+    const groups = (window as unknown as { __locus: { session: { board: { groups: Map<string, { wx: number; wy: number; w: number; h: number }> } } } }).__locus.session.board.groups;
+    const p = groups.get("Characters")!;
+    const c = groups.get("Characters/Heroes/Boy")!;
+    return c.wx >= p.wx && c.wy >= p.wy && c.wx + c.w <= p.wx + p.w && c.wy + c.h <= p.wy + p.h;
+  });
+  expect(inside).toBe(true);
   await expect(page.getByText("4 other files")).toBeVisible();
   await expect(page.getByTestId("stats")).toContainText("304 visible");
 });
@@ -138,14 +147,14 @@ test("dropping an image on another folder asks first, moves the file, and Undo m
   const to = await groupCenter(page, "Props");
 
   // Cancel leaves the file where it was.
-  await drag(page, from, to);
+  await drag(page, from, to, false, 700);
   const dialog = page.getByTestId("confirm");
   await expect(dialog).toContainText("Move “mood_002.jpg” to “Props”?");
   await dialog.getByRole("button", { name: "Cancel" }).click();
   await expect(dialog).toBeHidden();
   expect(await has(path)).toBe(true);
 
-  await drag(page, from, to);
+  await drag(page, from, to, false, 700);
   await dialog.getByRole("button", { name: "Move", exact: true }).click();
   await expect(page.getByRole("status")).toContainText("Moved mood_002.jpg to Props");
   await expect.poll(() => has("Props/mood_002.jpg")).toBe(true);
@@ -339,11 +348,11 @@ test("Bring to front and Send to back change the stacking order", async ({ page 
   expect(o.order).toBe(0);
 });
 
-type G = { path: string; wx: number; wy: number; w: number; h: number; x: number; y: number; pad: number; gap: number; sort: string; mode: string };
+type G = { path: string; parent: unknown; top?: boolean; total: number; wx: number; wy: number; w: number; h: number; x: number; y: number; pad: number; gap: number; sort: string; mode: string };
 const groupsOf = (page: Page) =>
   page.evaluate(() => {
     const { session } = (window as unknown as { __locus: { session: { board: { drawGroups: G[] } } } }).__locus;
-    return session.board.drawGroups.map((g) => ({ path: g.path, wx: g.wx, wy: g.wy, w: g.w, h: g.h, x: g.x, y: g.y, pad: g.pad, gap: g.gap, sort: g.sort, mode: g.mode }));
+    return session.board.drawGroups.map((g) => ({ path: g.path, top: !g.parent, total: g.total, wx: g.wx, wy: g.wy, w: g.w, h: g.h, x: g.x, y: g.y, pad: g.pad, gap: g.gap, sort: g.sort, mode: g.mode }));
   });
 
 test("folder names sit above their frame", async ({ page }) => {
@@ -375,13 +384,10 @@ test("Arrange board previews live, applies as one undo step, and Cancel puts thi
   await panel.locator('input[aria-label="Padding inside folders"]').fill("40");
   await panel.locator('input[aria-label="Space between folders"]').fill("100");
   let now = await groupsOf(page);
-  const byTop = [...now].sort((a, b) => a.wy - b.wy);
-  const counts = await page.evaluate((paths) => {
-    const { session } = (window as unknown as { __locus: { session: { board: { groups: Map<string, { items: unknown[] }> } } } }).__locus;
-    return paths.map((p) => session.board.groups.get(p)!.items.length);
-  }, byTop.map((g) => g.path));
-  for (let i = 1; i < counts.length; i += 1) expect(counts[i]).toBeLessThanOrEqual(counts[i - 1]);
-  // Every frame starts at the same x, and each sits 100 below the one above.
+  // The outermost folders: most files first (counting their subfolders').
+  const byTop = now.filter((g) => g.top).sort((a, b) => a.wy - b.wy);
+  for (let i = 1; i < byTop.length; i += 1) expect(byTop[i].total).toBeLessThanOrEqual(byTop[i - 1].total);
+  // Every outer frame starts at the same x, and each sits 100 below the one above.
   for (const g of byTop) expect(g.wx).toBeCloseTo(byTop[0].wx, 3);
   for (let i = 1; i < byTop.length; i += 1) expect(byTop[i].wy - (byTop[i - 1].wy + byTop[i - 1].h)).toBeCloseTo(100, 3);
   expect(now.every((g) => g.pad === 40)).toBe(true);
@@ -404,7 +410,7 @@ test("Arrange board previews live, applies as one undo step, and Cancel puts thi
   await panel.getByRole("button", { name: "Apply" }).click();
   await expect(panel).toBeHidden();
   now = await groupsOf(page);
-  const ys = new Set(now.map((g) => Math.round(g.wy)));
+  const ys = new Set(now.filter((g) => g.top).map((g) => Math.round(g.wy)));
   expect(ys.size).toBe(1);
   expect(now.every((g) => g.gap === 30)).toBe(true);
   const saved = await page.evaluate(() => (window as unknown as { __locus: { session: { own: { groups: Record<string, { gap?: number }> } } } }).__locus.session.own.groups["Mood"]?.gap);

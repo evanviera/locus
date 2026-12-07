@@ -74,6 +74,7 @@ export class Overlay {
     const placed: { x: number; y: number; w: number }[] = [];
     const seen = new Set<GroupNode>();
     for (const g of board.drawGroups) {
+      if (g.hidden) continue;
       if (g.wx > vx1 || g.wy > vy1 || g.wx + g.w < vx0 || g.wy + g.h < vy0) continue;
       const sw = g.w * zoom;
       if (sw < (roomy ? 60 : 90) || g.h * zoom < 30) continue;
@@ -84,7 +85,7 @@ export class Overlay {
       // screen, but never run past the group's right or bottom edge.
       const room = sx(g.wx + g.w) - x;
       if (room < 40 || y > sy(g.wy + g.h) - 24) continue;
-      const tagW = Math.min(room - 4, 16 + (g.label.length + 5) * 7);
+      const tagW = Math.min(room - 4, 16 + (g.name.length + 5) * 7);
       if (!roomy && placed.some((r) => Math.abs(r.y - y) < 24 && x < r.x + r.w && r.x < x + tagW)) continue;
       placed.push({ x, y, w: tagW });
       seen.add(g);
@@ -98,7 +99,8 @@ export class Overlay {
         this.root.appendChild(label);
         this.labels.set(g, label);
       }
-      (label.children[0] as HTMLElement).textContent = g.label;
+      (label.children[0] as HTMLElement).textContent = g.name;
+      label.title = g.label;
       (label.children[1] as HTMLElement).textContent = g.total ? g.total.toLocaleString() : "Empty";
       label.classList.toggle("collapsed", !!g.collapsed);
       (label.lastChild as HTMLElement).setAttribute("aria-label", g.collapsed ? "Expand folder" : "Collapse folder");

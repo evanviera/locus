@@ -146,7 +146,7 @@ export class Session {
   setCollapsed(paths: string[], on: boolean) {
     for (const p of paths) {
       const g = this.board.groups.get(p);
-      if (!g || !g.items.length) continue;
+      if (!g || (!g.items.length && !g.children.length)) continue;
       if (on) this.collapsed.add(p);
       else this.collapsed.delete(p);
       g.collapsed = on;

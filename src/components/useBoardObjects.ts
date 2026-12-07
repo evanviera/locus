@@ -9,6 +9,7 @@ import { newNote, notePlace } from "../lib/notes.js";
 import { newObjectId } from "../lib/objects.js";
 import { viewPrefs } from "../lib/prefs.js";
 import { sourcesOf } from "../lib/board.js";
+import { descendants } from "../lib/tree.js";
 import { exportName, renderExport } from "../lib/exporter.js";
 import { markBounds } from "../lib/drawing.js";
 import { dragIcon } from "../lib/dragIcon.js";
@@ -43,7 +44,7 @@ export function useBoardObjects(sceneRef: RefObject<Scene | null>, hostRef: RefO
   const vgroupViews = (): VGroupView[] =>
     session.objects.list("vgroup").map(([id, r]) => ({
       id, name: r.name,
-      members: r.members.map((k) => session.board.items.get(k)).filter((it): it is ItemNode => !!it && !it.group.collapsed)
+      members: r.members.map((k) => session.board.items.get(k)).filter((it): it is ItemNode => !!it && !it.group.folded)
     }));
 
   /** Push the shared objects into the canvas (after a load, an edit or a new board). */
@@ -130,7 +131,7 @@ export function useBoardObjects(sceneRef: RefObject<Scene | null>, hostRef: RefO
   const addNote = (at = here()) => {
     const id = newObjectId("n");
     fresh.current.add(id);
-    session.objects.set(id, newNote(at.x, at.y));
+    session.objects.set(id, newNote(at.x, at.y, undefined, scene()?.cam.zoom ?? 1));
     notes.current?.edit(id);
   };
 
@@ -249,7 +250,7 @@ export function useBoardObjects(sceneRef: RefObject<Scene | null>, hostRef: RefO
   const toggleCollapse = (path: string) => {
     const on = !session.collapsed.has(path);
     session.setCollapsed([path], on);
-    if (on) scene()?.select(sel().filter((it) => it.group.path !== path));
+    if (on) scene()?.select(sel().filter((it) => !it.group.folded));
   };
 
   const collapseAll = (on: boolean) => {
@@ -262,7 +263,7 @@ export function useBoardObjects(sceneRef: RefObject<Scene | null>, hostRef: RefO
   const exportPng = async (scope: "board" | "selection" | GroupNode) => {
     if (exporting) return;
     const board = session.board;
-    const items = scope === "board" ? board.drawItems : scope === "selection" ? sel() : scope.collapsed ? [] : scope.items;
+    const items = scope === "board" ? board.drawItems : scope === "selection" ? sel() : scope.collapsed ? [] : [scope, ...descendants(scope)].filter((g) => !g.folded).flatMap((g) => g.items);
     const keys = new Set(items.map((it) => it.key));
     const list = session.objects.list("note").flatMap(([, rec]) => {
       const at = notePlace(board, rec);
