@@ -27,6 +27,7 @@ export function drawBoard(
 
   // Folder frames, under every image.
   for (const g of board.drawGroups) {
+    if (g.hidden) continue;
     if (g.wx > vx1 || g.wy > vy1 || g.wx + g.w < vx0 || g.wy + g.h < vy0) continue;
     if (g.w * cam.zoom < 2) continue;
     drawFolder(r, colors, style, g, px);

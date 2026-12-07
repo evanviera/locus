@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { justify, shelf, skyline } from "../../src/lib/pack";
 import { buildBoard, freeze, groupRec, layoutBoard, itemRec, pinAll, type Board } from "../../src/lib/board";
+import { descendants, isAncestor } from "../../src/lib/tree";
+import type { GroupNode } from "../../src/lib/board";
 import type { MergedLayout, ScanResult } from "../../src/types";
+
+const inside = (c: GroupNode, p: GroupNode) => c.wx >= p.wx && c.wy >= p.wy && c.wx + c.w <= p.wx + p.w + 0.01 && c.wy + c.h <= p.wy + p.h + 0.01;
 
 const emptyLayout: MergedLayout = { clock: 0, items: {}, groups: {}, missing: {}, moved: [], people: 1 };
 
@@ -35,6 +39,7 @@ function overlaps(board: Board) {
   for (let i = 0; i < gs.length; i += 1) {
     for (let j = i + 1; j < gs.length; j += 1) {
       const a = gs[i], b = gs[j];
+      if (isAncestor(a, b) || isAncestor(b, a)) continue;
       if (a.wx < b.wx + b.w && b.wx < a.wx + a.w && a.wy < b.wy + b.h && b.wy < a.wy + a.h) return true;
     }
   }
@@ -72,7 +77,7 @@ describe("skyline", () => {
 });
 
 describe("board", () => {
-  it("gives every folder with files its own group, side by side, around its images", () => {
+  it("gives every folder with files its own group, nested as on disk, around its images", () => {
     const board = buildBoard(scan(), emptyLayout, null);
     expect(board.items.size).toBe(42);
     expect([...board.groups.keys()]).toEqual(["", "a", "a/b", "c"]);
@@ -84,15 +89,57 @@ describe("board", () => {
       expect(it.wx + it.ww).toBeLessThanOrEqual(g.wx + g.w + 0.01);
     }
     expect(overlaps(board)).toBe(false);
+    // a/b sits inside a's frame, and the board folder's own files stay apart.
+    expect(board.groups.get("a/b")!.parent).toBe(board.groups.get("a"));
+    expect(inside(board.groups.get("a/b")!, board.groups.get("a")!)).toBe(true);
+    expect(board.groups.get("a")!.parent).toBeNull();
+    expect(board.groups.get("a")!.total).toBe(27);
   });
 
-  it("skips folders without files of their own and shows other files as tiles", () => {
+  it("moves a folder's subfolders with it and frames them inside it", () => {
+    const board = buildBoard(scan(), emptyLayout, null);
+    pinAll(board);
+    const a = board.groups.get("a")!;
+    const b = board.groups.get("a/b")!;
+    const bx = b.wx;
+    for (const n of [a, ...descendants(a)]) n.x += 500;
+    layoutBoard(board);
+    expect(b.wx).toBeCloseTo(bx + 500);
+    b.x += 3000;
+    layoutBoard(board);
+    expect(inside(b, a)).toBe(true);
+  });
+
+  it("puts a new subfolder inside its placed parent", () => {
+    const first = buildBoard(scan(), emptyLayout, null);
+    pinAll(first);
+    const groups = Object.fromEntries([...first.groups.values()].filter((g) => g.path !== "a/b").map((g) => [g.path, { ...groupRec(g), t: 1, by: "x" }]));
+    const second = buildBoard(scan(), { ...emptyLayout, groups }, null);
+    const a = second.groups.get("a")!;
+    const b = second.groups.get("a/b")!;
+    expect(inside(b, a)).toBe(true);
+    expect(second.groups.get("c")!.wx).toBeCloseTo(first.groups.get("c")!.wx);
+    expect(overlaps(second)).toBe(false);
+  });
+
+  it("frames folders that hold only folders", () => {
+    const s = scan();
+    s.folders.push({ path: "only/sub", name: "sub", parent: "only" }, { path: "only", name: "only", parent: "" });
+    s.images.push({ path: "only/sub/x.jpg", folder: "only/sub", name: "x.jpg", ext: "jpg", size: 10, mtime: 0, width: 100, height: 100, fileId: null, onlineOnly: false });
+    const board = buildBoard(s, emptyLayout, null);
+    const only = board.groups.get("only")!;
+    expect(only.items).toHaveLength(0);
+    expect(inside(board.groups.get("only/sub")!, only)).toBe(true);
+    expect(overlaps(board)).toBe(false);
+  });
+
+  it("skips folders with no files anywhere inside and shows other files as tiles", () => {
     const s = scan();
     s.folders.push({ path: "empty", name: "empty", parent: "" }, { path: "only/sub", name: "sub", parent: "only" }, { path: "only", name: "only", parent: "" });
     s.images.push({ path: "only/sub/notes.pdf", folder: "only/sub", name: "notes.pdf", ext: "pdf", size: 10, mtime: 0, width: 0, height: 0, fileId: null, onlineOnly: false, kind: "file" });
     const board = buildBoard(s, emptyLayout, null);
     expect(board.groups.has("empty")).toBe(false);
-    expect(board.groups.has("only")).toBe(false);
+    expect(board.groups.has("only")).toBe(true);
     const tile = board.items.get("only/sub/notes.pdf")!;
     expect(tile.kind).toBe("file");
     expect(tile.ww / tile.wh).toBeCloseTo(0.8);
@@ -220,8 +267,9 @@ describe("arrangeBoard", () => {
     const x0 = Math.min(...board.drawGroups.map((g) => g.wx));
     const y0 = Math.min(...board.drawGroups.map((g) => g.wy));
     arrangeBoard(board, { ...DEFAULT_ARRANGE, layout: "column", sort: "count", spacing: 20 });
-    const byTop = [...board.drawGroups].sort((a, b) => a.wy - b.wy);
-    expect(byTop.map((g) => g.items.length)).toEqual([20, 12, 7, 3]);
+    // The outermost folders, by how many files they hold (a counts a/b's).
+    const byTop = board.drawGroups.filter((g) => !g.parent).sort((a, b) => a.wy - b.wy);
+    expect(byTop.map((g) => g.path)).toEqual(["a", "c", ""]);
     expect(byTop[0].wx).toBeCloseTo(x0, 5);
     expect(byTop[0].wy).toBeCloseTo(y0, 5);
     expect(byTop[1].wy - (byTop[0].wy + byTop[0].h)).toBeCloseTo(20, 5);

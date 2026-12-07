@@ -47,17 +47,14 @@ export function Sidebar({ board, onPick, views, onView, onRenameView, onDeleteVi
         <div className="sidebar-head">Folders</div>
         <ul className="tree">
           {board.drawGroups.map((g) => {
-            const parent = g.path.includes("/") ? g.path.slice(0, g.path.lastIndexOf("/")) : "";
+            if (g.hidden) return null;
             const fold = g.collapsed ? "Expand folder" : "Collapse folder";
             return (
-              <li key={g.path}>
+              <li key={g.path} style={{ paddingLeft: g.depth * 14 }}>
                 <div className={g.collapsed ? "tree-row collapsed" : "tree-row"}>
-                  <button className="tree-fold" onClick={() => onToggleCollapse(g)} disabled={!g.items.length} aria-label={fold} title={fold} />
+                  <button className="tree-fold" onClick={() => onToggleCollapse(g)} disabled={!g.items.length && !g.children.length} aria-label={fold} title={fold} />
                   <button className="tree-name" onClick={() => onPick(g)} title={g.path || g.name}>
-                    <span className="tree-label">
-                      {parent && <span className="tree-parent">{parent.split("/").join(" / ")} / </span>}
-                      {g.name}
-                    </span>
+                    <span className="tree-label">{g.name}</span>
                     <span className="tree-count">{g.total}</span>
                   </button>
                 </div>

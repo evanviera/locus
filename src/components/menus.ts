@@ -200,7 +200,7 @@ function normalizeMenu(a: MenuActions): MenuEntry[] {
 export function groupMenu(a: MenuActions, g: GroupNode): MenuEntry[] {
   return [
     { label: "Fit folder", run: () => a.fitGroup(g) },
-    { label: g.collapsed ? "Expand folder" : "Collapse folder", disabled: !g.items.length, run: () => a.toggleCollapse(g) },
+    { label: g.collapsed ? "Expand folder" : "Collapse folder", disabled: !g.items.length && !g.children.length, run: () => a.toggleCollapse(g) },
     { label: "Select everything in it", run: () => a.select(g.items) },
     { label: "Tidy into rows", disabled: g.mode === "auto", run: () => a.tidy(g) },
     { label: "Arrange folder…", run: () => a.arrangeFolder(g) },
@@ -210,7 +210,7 @@ export function groupMenu(a: MenuActions, g: GroupNode): MenuEntry[] {
     { label: "Rename folder…", disabled: !g.path, run: () => a.renameFolder(g) },
     { label: "New folder inside…", run: () => a.newFolder(g) },
     "-",
-    { label: "Export folder as PNG…", disabled: !g.items.length || !!g.collapsed, run: () => a.exportPng(g) }
+    { label: "Export folder as PNG…", disabled: (!g.items.length && !g.children.length) || !!g.collapsed, run: () => a.exportPng(g) }
   ];
 }
 
