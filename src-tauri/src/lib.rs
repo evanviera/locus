@@ -3,15 +3,21 @@
 //! Subsystems live in their own modules.
 
 mod collect;
+mod formats;
 mod fsops;
 mod layout_store;
 mod menu;
+mod pureref;
+mod pureref_draw;
+mod pureref_import;
 mod scan;
 mod thumbs;
 mod watch;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod pureref_tests;
 
 use layout_store::{LayoutDoc, MergedLayout};
 use scan::{DimCache, ScanResult};
@@ -112,6 +118,9 @@ async fn open_board(app: AppHandle, webview: Webview, root: String) -> Result<Bo
     let label = webview.label().to_string();
     let state = app.state::<AppState>();
     state.roots.lock().unwrap().insert(label.clone(), root.clone());
+    // Videos and GIFs play straight from the file (with seeking), so the
+    // webview may read files inside this board.
+    let _ = app.asset_protocol_scope().allow_directory(&root, true);
     let own_file = layout_store::own_file(&root, &state.device);
     match watch::start(app.clone(), label.clone(), root.clone(), own_file) {
         Ok(w) => state.watchers.lock().unwrap().insert(label, w),
@@ -190,6 +199,33 @@ async fn import_url(app: AppHandle, webview: Webview, url: String, to_folder: St
 #[tauri::command]
 fn discard_import(webview: Webview, state: State<AppState>, path: String, size: u64) -> Result<(), String> {
     collect::discard(&current_root(&state, &webview)?, &path, size)
+}
+
+/// Choose a PureRef board (.pur) to import.
+#[tauri::command]
+async fn pick_pureref() -> Result<Option<String>, String> {
+    blocking(|| {
+        rfd::FileDialog::new()
+            .set_title("Import a PureRef board")
+            .add_filter("PureRef board", &["pur"])
+            .pick_file()
+            .map(|p| p.to_string_lossy().into_owned())
+    })
+    .await
+}
+
+/// Import a PureRef board into a folder of the board: its images become
+/// files, its groups folders. Returns what was made and where it goes.
+#[tauri::command]
+async fn import_pureref(app: AppHandle, webview: Webview, pur: String, to_folder: String) -> Result<pureref_import::Plan, String> {
+    let root = current_root(&app.state::<AppState>(), &webview)?;
+    blocking(move || pureref_import::import(&root, Path::new(&pur), &to_folder)).await?
+}
+
+/// Undo a PureRef import's folders: remove one while it is empty.
+#[tauri::command]
+fn discard_folder(webview: Webview, state: State<AppState>, path: String) -> Result<(), String> {
+    pureref_import::remove_empty_dir(&current_root(&state, &webview)?, &path)
 }
 
 #[tauri::command]
@@ -332,7 +368,15 @@ fn serve_thumb(state: &AppState, tier: thumbs::Tier, root: &Path, path: &Path) -
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         match thumbs::get_for_board(root, path, tier, &state.cache_dir) {
             Ok(t) => {
-                let size = if tier == thumbs::Tier::Small { state.dims.size_of(path) } else { None };
+                // Files whose header holds no size (videos, PDFs…) report the
+                // preview's own shape, which is all the board needs.
+                let size = if tier == thumbs::Tier::Small {
+                    state.dims.size_of(path).filter(|d| d.0 > 0 && d.1 > 0).or_else(|| {
+                        imagesize::blob_size(&t.bytes).ok().map(|s| (s.width as u32, s.height as u32))
+                    })
+                } else {
+                    None
+                };
                 respond(200, t.mime, t.bytes, size)
             }
             Err(e) => respond(404, "text/plain", e.into_bytes(), None),
@@ -411,6 +455,9 @@ pub fn run() {
             import_bytes,
             import_url,
             discard_import,
+            pick_pureref,
+            import_pureref,
+            discard_folder,
             create_folder,
             reveal,
             open_file,

@@ -10,6 +10,7 @@ import { newObjectId } from "../lib/objects.js";
 import { viewPrefs } from "../lib/prefs.js";
 import { sourcesOf } from "../lib/board.js";
 import { exportName, renderExport } from "../lib/exporter.js";
+import { markBounds } from "../lib/drawing.js";
 import { dragIcon } from "../lib/dragIcon.js";
 
 // Board objects that aren't files (notes and captions, virtual groups, saved
@@ -32,6 +33,8 @@ export function useBoardObjects(sceneRef: RefObject<Scene | null>, hostRef: RefO
   /** Notes made this session and not yet given any text. */
   const fresh = useRef(new Set<string>());
   const pointer = useRef<{ x: number; y: number } | null>(null);
+  /** Other layers that show shared objects (drawn marks) refresh with these. */
+  const alsoRefresh = useRef<() => void>(() => {});
 
   const scene = () => sceneRef.current;
   const sel = () => [...(scene()?.selection ?? [])];
@@ -48,6 +51,7 @@ export function useBoardObjects(sceneRef: RefObject<Scene | null>, hostRef: RefO
     notes.current?.setNotes(session.objects.list("note"));
     scene()?.setVGroups(vgroupViews());
     setViews(session.objects.list("view"));
+    alsoRefresh.current();
   };
 
   /** Hook the notes layer to a new scene. Returns the clean-up. */
@@ -264,11 +268,18 @@ export function useBoardObjects(sceneRef: RefObject<Scene | null>, hostRef: RefO
       const at = notePlace(board, rec);
       return at && (scope === "board" || (rec.attach && keys.has(rec.attach))) ? [{ rec, at }] : [];
     });
-    if (!items.length && !list.length) return notify({ text: "There's nothing to export." });
+    // Marks: all of them for the board, else those inside what is exported.
+    const box = items.reduce((b, it) => ({ x0: Math.min(b.x0, it.minX), y0: Math.min(b.y0, it.minY), x1: Math.max(b.x1, it.maxX), y1: Math.max(b.y1, it.maxY) }), { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
+    const marks = session.objects.list("drawing").map(([, r]) => r).filter((r) => {
+      if (scope === "board") return true;
+      const b = markBounds(r);
+      return b.x0 >= box.x0 - 40 && b.y0 >= box.y0 - 40 && b.x1 <= box.x1 + 40 && b.y1 <= box.y1 + 40;
+    });
+    if (!items.length && !list.length && !marks.length) return notify({ text: "There's nothing to export." });
     const part = scope === "board" ? undefined : scope === "selection" ? `${items.length} selected` : scope.name;
     setExporting(true);
     try {
-      const blob = await renderExport(backend, { items, notes: list, background: css("--ui-bg"), text: css("--ui-text") }, (done, total) => {
+      const blob = await renderExport(backend, { items, notes: list, marks, background: css("--ui-bg"), text: css("--ui-text") }, (done, total) => {
         if (total > 16) notify({ text: `Exporting… ${done} of ${total} images` });
       });
       const saved = await backend.saveExport(exportName(board.rootName, part), new Uint8Array(await blob.arrayBuffer()));
@@ -356,7 +367,7 @@ export function useBoardObjects(sceneRef: RefObject<Scene | null>, hostRef: RefO
   };
 
   return {
-    views, noteSel, canvasLocked, exporting, attach, refresh, key, command,
+    views, noteSel, canvasLocked, exporting, attach, refresh, alsoRefresh, key, command,
     addNote, caption, deleteNote, group, ungroup, vgroupsOf, renameVGroup,
     saveView, goView, deleteView, renameView,
     toggleLock, toggleCanvasLock, setOpacity, toggleCollapse, collapseAll,

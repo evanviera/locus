@@ -1,4 +1,5 @@
 import type { Backend } from "../ipc";
+import type { PurPlaced } from "./pureref";
 import type { BoardPayload, Folder, ImageEntry, LayoutDoc, MergedLayout, Tier } from "../types";
 
 // A generated pre-production folder tree, so the canvas can be developed and
@@ -23,7 +24,7 @@ function rng(seed: number) {
   };
 }
 
-function buildTree(n: number, seed: number) {
+function buildTree(n: number, seed: number, media = false) {
   const rand = rng(seed);
   const folders: Folder[] = [{ path: "", name: "Pre-production", parent: null }];
   const leaves: string[] = [];
@@ -75,6 +76,12 @@ function buildTree(n: number, seed: number) {
     images.push({ path, folder, name, ext: name.split(".").pop()!, size, mtime: Date.now(), width: 0, height: 0, fileId: `mock-doc-${name}`, onlineOnly: false, kind: "file" });
   }
   folders.push({ path: "Exports", name: "Exports", parent: "" });
+  if (media) {
+    // `?media=1`: the animatic plays, and a looping GIF joins the mood board.
+    const anim = images.find((i) => i.ext === "mp4")!;
+    Object.assign(anim, { kind: undefined, width: 1280, height: 720, media: "video" });
+    images.push({ path: "Mood/loop.gif", folder: "Mood", name: "loop.gif", ext: "gif", size: 900_000, mtime: Date.now(), width: 800, height: 600, fileId: "mock-gif", onlineOnly: false, media: "anim" });
+  }
   images.sort((a, b) => a.path.localeCompare(b.path, undefined, { numeric: true, sensitivity: "base" }));
   return { folders, images };
 }
@@ -111,11 +118,52 @@ async function paint(img: ImageEntry, edge: number): Promise<Blob> {
   return canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 });
 }
 
+// brand-ignore: generated stand-in artwork, not UI color
+const ANIMATED_SVG = `data:image/svg+xml;utf8,${encodeURIComponent(
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 600"><rect width="800" height="600" fill="#2b4a6b"/>' +
+    '<circle cx="400" cy="300" r="120" fill="#e8b04a"><animate attributeName="cx" values="200;600;200" dur="2s" repeatCount="indefinite"/></circle></svg>'
+)}`;
+
+let videoUrl: Promise<string | null> | null = null;
+
+/** A one-second looping clip, recorded from a canvas (the browser build has no real files). */
+function mockVideo(): Promise<string | null> {
+  videoUrl ??= new Promise((resolve) => {
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = 320;
+      canvas.height = 180;
+      const ctx = canvas.getContext("2d")!;
+      const rec = new MediaRecorder(canvas.captureStream(15), { mimeType: "video/webm" });
+      const chunks: Blob[] = [];
+      rec.ondataavailable = (e) => chunks.push(e.data);
+      rec.onstop = () => resolve(URL.createObjectURL(new Blob(chunks, { type: "video/webm" })));
+      let f = 0;
+      const tick = setInterval(() => {
+        // brand-ignore: generated stand-in artwork, not UI color
+        ctx.fillStyle = "#203040";
+        ctx.fillRect(0, 0, 320, 180);
+        ctx.fillStyle = "#d0d8e0";
+        ctx.fillRect((f * 20) % 320, 70, 40, 40);
+        f += 1;
+      }, 66);
+      rec.start();
+      setTimeout(() => {
+        clearInterval(tick);
+        rec.stop();
+      }, 1000);
+    } catch {
+      resolve(null);
+    }
+  });
+  return videoUrl;
+}
+
 export function mockBackend(): Backend {
   const params = new URLSearchParams(typeof location !== "undefined" ? location.search : "");
   const n = Number(params.get("n") ?? 600);
   const seed = Number(params.get("seed") ?? 7);
-  let { folders, images } = buildTree(n, seed);
+  let { folders, images } = buildTree(n, seed, params.get("media") === "1");
   const cloudShare = Number(params.get("cloud") ?? 0);
   // Real sizes stay here; the scan reports 0×0 for online-only files.
   const real = new Map(images.map((img) => [img.path, { ...img }]));
@@ -236,12 +284,68 @@ export function mockBackend(): Backend {
       setTimeout(() => emit("files-changed"), 50);
       return path;
     },
+    pickPureRef: async () => "/Users/me/Downloads/Forest study.pur",
+    async importPureRef(pur, toFolder) {
+      // A small PureRef board: loose images, a group "Trees" with a nested
+      // group "Bark", a group "Light", a duplicate, a crop, a turn and a note.
+      const stem = pur.split("/").pop()!.replace(/\.pur$/, "");
+      const join = (a: string, b: string) => (a ? `${a}/${b}` : b);
+      let top = join(toFolder, stem);
+      for (let k = 2; folders.some((f) => f.path === top); k++) top = join(toFolder, `${stem} ${k}`);
+      const made = [top, `${top}/Trees`, `${top}/Trees/Bark`, `${top}/Light`];
+      for (const path of made) {
+        const parent = path.slice(0, path.lastIndexOf("/")) || (path === top ? toFolder : "");
+        folders = [...folders, { path, name: path.split("/").pop()!, parent: path === top ? toFolder : parent }];
+      }
+      const files: [string, number, number][] = [
+        [`${top}/clearing.jpg`, 1920, 1080], [`${top}/path.jpg`, 1200, 1600],
+        [`${top}/Trees/oak.jpg`, 1500, 1500], [`${top}/Trees/pine.jpg`, 1200, 1600], [`${top}/Trees/birch.jpg`, 1920, 1080],
+        [`${top}/Trees/Bark/bark 1.jpg`, 1500, 1500], [`${top}/Trees/Bark/bark 2.jpg`, 1500, 1500],
+        [`${top}/Light/god rays.jpg`, 2400, 1000], [`${top}/Light/dusk.jpg`, 1920, 1080]
+      ];
+      for (const [path, width, height] of files) {
+        const name = path.split("/").pop()!;
+        images = [...images, { path, folder: path.slice(0, path.lastIndexOf("/")), name, ext: "jpg", size: 300_000 + width, mtime: Date.now(), width, height, fileId: `mock-pur-${path}`, onlineOnly: false, kind: "image" }];
+      }
+      const it = (path: string, cx: number, cy: number, w: number, more: Partial<PurPlaced> = {}): PurPlaced =>
+        ({ path: `${top}/${path}`, cx, cy, w, rot: 0, fx: false, crop: null, gray: false, opacity: 1, locked: false, z: 0, source: null, ...more });
+      const items = [
+        it("clearing.jpg", 0, 0, 640), it("path.jpg", 460, 40, 240, { rot: 4 }),
+        it("Trees/oak.jpg", -80, 520, 300), it("Trees/pine.jpg", 240, 540, 240), it("Trees/birch.jpg", 600, 500, 380, { gray: true }),
+        it("Trees/birch.jpg", 600, 760, 200, { crop: [0.3, 0.2, 0.7, 0.8], fx: true }),
+        it("Trees/Bark/bark 1.jpg", -60, 940, 220), it("Trees/Bark/bark 2.jpg", 190, 950, 220, { rot: -8 }),
+        it("Light/god rays.jpg", 1260, 80, 620), it("Light/dusk.jpg", 1160, 420, 400, { opacity: 0.7 })
+      ];
+      setTimeout(() => emit("files-changed"), 50);
+      return {
+        folder: top,
+        files: files.map(([path, width]) => ({ path, size: 300_000 + width })),
+        folders: [...made].reverse(),
+        items,
+        notes: [{ x: -320, y: -470, w: 360, scale: 1.4, text: "Forest study\nKeep the greens cool, light warm." }],
+        // brand-ignore: a drawn stroke color is user content
+        marks: [{ pts: [-300, -300, -200, -340, -100, -300, 0, -340], color: "#ff5a4f", width: 6, dashed: false }],
+        missing: [],
+        drawings: 1
+      };
+    },
+    async discardFolder(path) {
+      if (images.some((i) => i.path.startsWith(`${path}/`)) || folders.some((f) => f.parent === path)) throw new Error(`${path} has other files in it now, so it was left in place`);
+      folders = folders.filter((f) => f.path !== path);
+      setTimeout(() => emit("files-changed"), 50);
+    },
     reveal: async () => {},
     async openFile(path) {
       // Recorded so the browser tests can check what would have opened.
       ((globalThis as unknown as { __opened?: string[] }).__opened ??= []).push(path);
     },
     thumbUrl: (path, tier) => `mock://${tier}/${path}`,
+    async mediaUrl(_root, path) {
+      const img = byPath(path);
+      if (img?.media === "anim") return ANIMATED_SVG;
+      if (img?.media === "video") return mockVideo();
+      return null;
+    },
     async loadThumb(path: string, tier: Tier) {
       const img = byPath(path);
       if (!img || img.kind === "file") throw new Error("missing");

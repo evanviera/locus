@@ -102,6 +102,8 @@ export class Scene {
   canvasLocked = false;
   /** Called after each frame (notes follow the camera). */
   afterDraw: (cam: Camera, view: { w: number; h: number }) => void = () => {};
+  /** More layers that follow the camera (drawn marks, playing videos). */
+  followers = new Set<(cam: Camera, view: { w: number; h: number }) => void>();
   /** Alignment guides while dragging (world coordinates). */
   guides: { x: number[]; y: number[] } = { x: [], y: [] };
   /** Color picker on: the pointer samples what's on screen. */
@@ -348,6 +350,7 @@ export class Scene {
       locked: this.canvasLocked, guides: this.guides, vgroups: this.vgroups
     });
     this.afterDraw(cam, { w: r.width, h: r.height });
+    for (const f of this.followers) f(cam, { w: r.width, h: r.height });
     if (cropping) this.cropTool.draw(cam);
     // The drawing buffer can only be read now, before the browser shows it.
     if (this.picking && this.pointer) {

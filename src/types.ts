@@ -17,6 +17,8 @@ export interface ImageEntry {
   onlineOnly: boolean;
   /** "file" for anything that isn't a picture: shown as a tile that opens it. */
   kind?: "image" | "file";
+  /** "video" for films, "anim" for GIFs: the canvas can play them. */
+  media?: "video" | "anim";
 }
 
 /** A thumbnail and, when the file is on disk, its pixel size. */
@@ -126,8 +128,21 @@ export interface ViewRec {
   h: number;
 }
 
+export type DrawTool = "pen" | "line" | "arrow" | "rect" | "ellipse";
+
+/** A drawn mark over the references (world units). `pts` is x, y pairs:
+ *  every point for the pen, start and end for the other tools. */
+export interface DrawingRec {
+  kind: "drawing";
+  tool: DrawTool;
+  pts: number[];
+  color: string;
+  width: number;
+  dashed?: boolean;
+}
+
 /** Board objects that aren't files, keyed by id. */
-export type ObjectRec = NoteRec | VGroupRec | ViewRec;
+export type ObjectRec = NoteRec | VGroupRec | ViewRec | DrawingRec;
 
 export type Stamped<T> = T & { t: number; by: string };
 

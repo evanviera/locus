@@ -245,3 +245,37 @@ test("Export as PNG saves a picture of the selection", async ({ page }) => {
   const bytes = fs.readFileSync(path!);
   expect(bytes.subarray(1, 4).toString()).toBe("PNG");
 });
+
+// ---------- drawing ----------
+
+test("D turns drawing on: marks are shared objects, the eraser and undo work, images don't move", async ({ page }) => {
+  await open(page);
+  const host = (await page.getByTestId("canvas").boundingBox())!;
+  const before = await hook(page, (h) => [...h.session.board.items.values()].map((n) => `${n.wx},${n.wy}`).join("|"));
+  await page.keyboard.press("d");
+  await expect(page.getByRole("toolbar", { name: "Drawing" })).toBeVisible();
+  const at = (fx: number, fy: number) => ({ x: host.x + host.width * fx, y: host.y + host.height * fy });
+  const stroke = async (a: { x: number; y: number }, b: { x: number; y: number }) => {
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down();
+    await page.mouse.move(b.x, b.y, { steps: 8 });
+    await page.mouse.up();
+  };
+  await stroke(at(0.3, 0.5), at(0.5, 0.6));
+  await page.getByRole("button", { name: "Arrow" }).click();
+  await stroke(at(0.3, 0.3), at(0.6, 0.3));
+  const marks = () => hook(page, (h) => Object.values(h.session.own.objects ?? {}).filter((r) => r.kind === "drawing").map((r) => r.tool as string));
+  await expect.poll(marks).toEqual(["pen", "arrow"]);
+  expect(await page.locator("svg.marks path.mark").count()).toBe(2);
+  // Drawing over images never moved them.
+  expect(await hook(page, (h) => [...h.session.board.items.values()].map((n) => `${n.wx},${n.wy}`).join("|"))).toBe(before);
+
+  // The eraser takes the arrow away; undo brings it back.
+  await page.keyboard.press("e");
+  await stroke(at(0.45, 0.25), at(0.45, 0.35));
+  await expect(page.locator("svg.marks path.mark")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("toolbar", { name: "Drawing" })).toHaveCount(0);
+  await page.keyboard.press("ControlOrMeta+z");
+  await expect(page.locator("svg.marks path.mark")).toHaveCount(2);
+});

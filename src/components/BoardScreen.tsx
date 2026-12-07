@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { LoadedThumb, Tier } from "../types";
 import type { Backend } from "../ipc";
 import type { GroupNode, ItemNode } from "../lib/board";
 import { isFile, layoutBoard, tidy } from "../lib/board.js";
@@ -21,6 +22,11 @@ import { ColorPicker } from "./ColorPicker.js";
 import { CompactBar } from "./CompactBar.js";
 import { sourceOf } from "../lib/board.js";
 import { useBoardObjects } from "./useBoardObjects.js";
+import { importPureRef } from "../lib/pureref.js";
+import { usePlayback } from "./usePlayback.js";
+import { videoFrame } from "../lib/poster.js";
+import { useDrawing } from "./useDrawing.js";
+import { DrawBar } from "./DrawBar.js";
 
 interface Props {
   backend: Backend;
@@ -66,14 +72,29 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
   const objs = useBoardObjects(sceneRef, hostRef, session, backend, setNotice);
   const objsRef = useRef(objs);
   objsRef.current = objs;
+  const drawing = useDrawing(session, objs.alsoRefresh, setNotice);
+  const drawingRef = useRef(drawing);
+  drawingRef.current = drawing;
+  const playback = usePlayback(session, () => toolsRef.current.grayAll);
+  const playbackRef = useRef(playback);
+  playbackRef.current = playback;
 
   const board = session.board;
   let imageCount = 0;
   for (const it of board.items.values()) if (!isFile(it) && !it.inst) imageCount += 1;
 
+  // Where the system makes no video preview (Windows), take a frame ourselves.
+  const poster = async (path: string, tier: Tier, err: unknown): Promise<LoadedThumb> => {
+    const img = session.board.items.get(path)?.img;
+    if (!backend.native || img?.media !== "video" || img.onlineOnly) throw err;
+    const src = await backend.mediaUrl(session.root, path);
+    if (!src) throw err;
+    return videoFrame(src, tier);
+  };
+
   // Create the scene once per session.
   useEffect(() => {
-    const scene = new Scene(hostRef.current!, canvasRef.current!, overlayRef.current!, (p, t) => backend.loadThumb(p, t), {
+    const scene = new Scene(hostRef.current!, canvasRef.current!, overlayRef.current!, (p, t) => backend.loadThumb(p, t).catch((err) => poster(p, t, err)), {
       edit: (change) => session.edit(change),
       moveFiles: (items, to, copy, at) => void session.moveFiles(items, to, copy, at),
       openViewer: (it) => setViewer(sourceOf(session.board, it)),
@@ -94,7 +115,14 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
     scene.hierarchy = folderStyleRef.current;
     if (!backend.native) (window as unknown as { __locus: unknown }).__locus = { session, scene };
     scene.setBoard(session.board, false);
-    const detach = objsRef.current.attach(scene, overlayRef.current!);
+    const detachObjs = objsRef.current.attach(scene, overlayRef.current!);
+    const detachMarks = drawingRef.current.attach(scene, overlayRef.current!);
+    const detachPlay = playbackRef.current.attach(scene, overlayRef.current!);
+    const detach = () => {
+      detachPlay();
+      detachMarks();
+      detachObjs();
+    };
     session.onBoard = (b, keep) => {
       scene.setBoard(b, keep);
       objsRef.current.refresh();
@@ -243,9 +271,19 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       toggleCollapse: (g) => objs.toggleCollapse(g.path),
       collapseAll: (on) => objs.collapseAll(on),
       exportPng: (scope) => void objs.exportPng(scope),
-      newWindow: () => void backend.newWindow()
+      newWindow: () => void backend.newWindow(),
+      importPureRef: (folder) => importPur(folder),
+      draw: () => drawingRef.current.setOn(true),
+      playing: playbackRef.current.playing,
+      togglePlay: () => playbackRef.current.toggle()
     };
   };
+
+  function importPur(folder: string) {
+    void importPureRef(session, folder).then((nodes) => {
+      if (nodes.length) sceneRef.current?.fitItems(nodes);
+    });
+  }
 
   function openMenu(target: ItemNode | GroupNode | null, at: { x: number; y: number }) {
     const a = actions();
@@ -270,6 +308,9 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         case "reload": return void session.reload(true);
         case "reveal-root": return void backend.reveal("");
         case "arrange": return arrangeBoard.start(null);
+        case "import-pureref": return importPur(sel()[0]?.group.path ?? "");
+        case "draw": return drawingRef.current.setOn((v) => !v);
+        case "play": return playbackRef.current.toggle();
         case "new-folder": {
           const target = sel()[0]?.group ?? { path: "", name: session.board.rootName };
           return newFolder(target);
@@ -288,6 +329,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       const scene = sceneRef.current;
       if (!scene || viewer || confirmReq || arrangeBoard.open) return;
       const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select");
+      if (!typing && drawingRef.current.key(e)) return;
       if (!typing && tools.key(e)) return;
       if (!typing && objsRef.current.key(e)) return;
       const mod = e.metaKey || e.ctrlKey;
@@ -330,6 +372,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         case "g": e.shiftKey ? tools.command("gray-all") : tools.toggleGray(); break;
         case "G": tools.command("gray-all"); break;
         case "i": case "I": tools.setPicking(!tools.picking); break;
+        case "k": case "K": playbackRef.current.toggle(); break;
         case "Backspace": case "Delete": if (items.some((it) => it.inst)) { e.preventDefault(); tools.removeInstances(); } break;
         case "/": e.preventDefault(); runCommand("find"); break;
         case "=": case "+": scene.zoomAt(scene.renderer.width / 2, scene.renderer.height / 2, 1.25); break;
@@ -385,6 +428,8 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         onSearchKey={onSearchKey}
         onFit={() => sceneRef.current?.fit()}
         onArrange={() => arrangeBoard.start(null)}
+        drawing={drawing.on}
+        onDraw={() => drawing.setOn((v) => !v)}
         arranging={!!arrangeBoard.open}
         onTheme={onTheme}
         onToggleSidebar={() => setSidebar((s) => !s)}
@@ -403,13 +448,21 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
             onToggleCollapse={(g) => objs.toggleCollapse(g.path)}
           />
         )}
-        <div className={tools.collecting ? "canvas-host collecting" : "canvas-host"} ref={hostRef} data-testid="canvas">
+        <div className={`canvas-host${tools.collecting ? " collecting" : ""}${drawing.on ? " draw-mode" : ""}`} ref={hostRef} data-testid="canvas">
           <canvas ref={canvasRef} />
           <div className="overlay" ref={overlayRef} />
           {showStats && (
             <div className="stats" data-testid="stats">
               {stats.fps} fps · {stats.visible.toLocaleString()} visible · {stats.drawCalls} draws · {stats.atlas.toLocaleString()} thumbs{stats.loading ? " · loading" : ""}
             </div>
+          )}
+          {drawing.on && (
+            <DrawBar
+              {...drawing.style}
+              onChange={drawing.set}
+              onClear={drawing.clearAll}
+              onDone={() => drawing.setOn(false)}
+            />
           )}
           {selected > 1 && !tools.picking && !tools.cropping && <div className="selection-count">{selected} selected</div>}
           {objs.canvasLocked && (

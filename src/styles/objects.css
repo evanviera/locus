@@ -262,3 +262,113 @@
   color: var(--chrome-muted);
   font-size: var(--ui-text-xs);
 }
+
+/* ---------- drawing and markup ---------- */
+
+.marks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.mark,
+.mark-live {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.mark.erasing {
+  opacity: 0.25;
+}
+
+.canvas-host.draw-mode {
+  cursor: crosshair;
+}
+
+.canvas-host.draw-mode:has(.marks.erasing) {
+  cursor: cell;
+}
+
+.draw-bar {
+  position: absolute;
+  top: var(--ui-space-5);
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-5);
+  padding: var(--ui-space-3) var(--ui-space-4);
+  background: var(--ui-surface-raised);
+  border: 1px solid var(--ui-border-soft);
+  border-radius: var(--ui-radius-lg);
+  pointer-events: auto;
+  z-index: 5;
+  cursor: default;
+}
+
+.draw-group {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-1);
+}
+
+.swatch-btn {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--ui-radius-sm);
+  background: none;
+  cursor: pointer;
+}
+
+.swatch-btn span {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1px rgba(128, 128, 128, 0.5); /* brand-ignore: keeps a white or black swatch visible on any theme */
+}
+
+.swatch-btn[aria-pressed="true"] {
+  border-color: var(--ui-accent);
+}
+
+.swatch-btn:focus-visible {
+  outline: none;
+  box-shadow: var(--ui-focus);
+}
+
+/* ---------- GIFs and videos playing in place ---------- */
+
+.players {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.player {
+  position: absolute;
+  overflow: hidden;
+  border-radius: 2px;
+  transform-origin: 50% 50%;
+}
+
+.player > img,
+.player > video {
+  position: absolute;
+  display: block;
+  max-width: none;
+  object-fit: fill;
+  opacity: 0;
+}
+
+.player > .ready {
+  opacity: 1;
+}

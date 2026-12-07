@@ -28,7 +28,7 @@ pub fn safe_name(name: &str, bytes: &[u8]) -> String {
         let same = ext == real || (real == "jpg" && ext == "jpeg") || (real == "tif" && ext == "tiff");
         if !same {
             // "photo.php" or "image" from a URL: keep the whole name as the stem.
-            if !ext.is_empty() && !crate::scan::IMAGE_EXTS.contains(&ext.as_str()) {
+            if !ext.is_empty() && !crate::formats::is_picture(&ext) {
                 stem = name.clone();
             }
             ext = real.to_string();

@@ -8,6 +8,13 @@ import { type AlignEdge, type NormalizeBy, alignItems, distribute, normalize } f
 
 export interface MenuActions {
   isMac: boolean;
+  /** Import a PureRef board (.pur) into this folder. */
+  importPureRef(folder: string): void;
+  /** Turn drawing on. */
+  draw(): void;
+  /** GIFs and videos play on the canvas (personal). */
+  playing: boolean;
+  togglePlay(): void;
   board: Board;
   /** Full path on this computer for a board-relative path. */
   fullPath(path: string): string;
@@ -213,6 +220,7 @@ export function canvasMenu(a: MenuActions, at?: { x: number; y: number }): MenuE
   const anyCollapsed = a.board.drawGroups.some((g) => g.collapsed);
   return [
     { label: "Add note here", hint: "N", run: () => a.addNote(at) },
+    { label: "Draw", hint: "D", run: a.draw },
     { label: "Save view…", run: a.saveView },
     "-",
     { label: "Fit board", hint: `${MOD(a.isMac)}0`, run: a.fitBoard },
@@ -223,10 +231,12 @@ export function canvasMenu(a: MenuActions, at?: { x: number; y: number }): MenuE
     "-",
     { label: a.grayAll ? "Show canvas in color" : "Grayscale canvas", hint: "⇧G", run: a.toggleGrayAll },
     { label: "Pick a color", hint: "I", run: a.pickColor },
+    { label: a.playing ? "Pause GIFs and videos" : "Play GIFs and videos", hint: "K", run: a.togglePlay },
     { label: a.onTop ? "Stop keeping on top" : "Keep on top of other apps", hint: `⇧${MOD(a.isMac)}T`, run: () => a.windowCommand("on-top") },
     { label: a.compact ? "Leave compact mode" : "Compact reference mode", hint: `⇧${MOD(a.isMac)}M`, run: () => a.windowCommand("compact") },
     "-",
     { label: "New folder…", run: () => a.newFolder({ path: "", name: a.board.rootName }) },
+    { label: "Import PureRef board…", run: () => a.importPureRef("") },
     { label: "Show board folder", run: () => a.reveal("") },
     { label: "Rescan folder", hint: `${MOD(a.isMac)}R`, run: a.rescan },
     "-",

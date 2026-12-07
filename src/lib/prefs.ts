@@ -60,6 +60,9 @@ export function applyTheme(t: Theme) {
 export const viewPrefs = {
   grayAll: () => read<boolean>("locus:gray-all", false),
   setGrayAll: (v: boolean) => write("locus:gray-all", v),
+  /** Play GIFs and videos on the canvas. */
+  play: () => read<boolean>("locus:play", true),
+  setPlay: (v: boolean) => write("locus:play", v),
   onTop: () => read<boolean>("locus:on-top", false),
   setOnTop: (v: boolean) => write("locus:on-top", v),
   /** Per board (by its folder): canvas lock and collapsed folders. */

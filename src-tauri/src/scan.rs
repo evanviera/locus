@@ -13,9 +13,6 @@ use walkdir::WalkDir;
 /// The hidden folder at the board root that holds layout and shared thumbnails.
 pub const BOARD_DIR: &str = ".locus";
 
-pub const IMAGE_EXTS: &[&str] = &[
-    "jpg", "jpeg", "png", "webp", "gif", "bmp", "tif", "tiff", "psd",
-];
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +43,9 @@ pub struct ImageEntry {
     /// "image" for pictures the board draws, "file" for anything else (shown
     /// as a tile that opens the file).
     pub kind: &'static str,
+    /// "video" for films and "anim" for GIFs, which the canvas can play.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -101,7 +101,7 @@ fn parent_of(rel: &str) -> String {
 
 pub fn is_image(path: &Path) -> Option<String> {
     let ext = path.extension()?.to_string_lossy().to_ascii_lowercase();
-    IMAGE_EXTS.contains(&ext.as_str()).then_some(ext)
+    crate::formats::is_picture(&ext).then_some(ext)
 }
 
 fn hidden(name: &str) -> bool {
@@ -161,6 +161,12 @@ pub fn mtime_ms(meta: &std::fs::Metadata) -> u64 {
 /// Pixel size from the header. PSD headers are read by hand (width/height at
 /// fixed offsets) because imagesize treats them as unknown on some versions.
 pub fn header_size(path: &Path) -> Option<(u32, u32)> {
+    let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
+    if ext != "psd" {
+        if let Some(d) = crate::formats::size(path, &ext) {
+            return Some(d);
+        }
+    }
     if let Ok(size) = imagesize::size(path) {
         return Some((size.width as u32, size.height as u32));
     }
@@ -232,6 +238,7 @@ pub fn scan(root: &Path, cache: &DimCache) -> ScanResult {
                     file_id: file_id(meta),
                     online_only: cloud,
                     kind: "file",
+                    media: None,
                     path: rel,
                 });
             };
@@ -261,6 +268,7 @@ pub fn scan(root: &Path, cache: &DimCache) -> ScanResult {
                 file_id: file_id(meta),
                 online_only: cloud,
                 kind: "image",
+                media: crate::formats::media(&ext),
                 path: rel,
             })
         })
