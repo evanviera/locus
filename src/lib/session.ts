@@ -152,6 +152,9 @@ export class Session {
       g.collapsed = on;
     }
     viewPrefs.setCollapsed(this.root, this.collapsed);
+    // Folding a folder is personal: hold every other folder where it is.
+    pinAll(this.board);
+    this.persistUnplaced();
     layoutBoard(this.board);
     this.onBoard(this.board, true);
   }
@@ -392,6 +395,53 @@ export class Session {
       this.onNotice(`Couldn't rename ${from.split("/").pop()}. ${String(e)}`);
       return null;
     }
+    await this.carry(from, to, folder);
+    return to;
+  }
+
+  /** Move a folder into another one on disk (asks first; undo moves it back).
+   *  `at`, if given, is where its frame's top-left goes on the canvas. */
+  async moveFolder(g: GroupNode, toParent: string, at?: { x: number; y: number }) {
+    if (!g.path) return;
+    const where = toParent ? `“${toParent.split("/").pop()}”` : "the board folder";
+    const fromParent = g.path.includes("/") ? g.path.slice(0, g.path.lastIndexOf("/")) : "";
+    const ok = await this.ask({
+      title: `Move the folder “${g.name}” into ${where}?`,
+      body: "This moves the folder and everything in it on disk. Everyone who shares this folder will see the change.",
+      confirm: "Move"
+    });
+    if (!ok) return;
+    const go = async (from: string, parent: string, place?: { x: number; y: number }) => {
+      let to: string;
+      try {
+        to = await this.backend.moveFolder(from, parent);
+      } catch (e) {
+        this.onNotice(`Couldn't move ${from.split("/").pop()}. ${String(e)}`);
+        return null;
+      }
+      await this.carry(from, to, true, place);
+      return to;
+    };
+    const start = { x: g.wx, y: g.wy };
+    const to = await go(g.path, toParent, at);
+    if (!to) return;
+    this.push({
+      label: "Move folder",
+      undo: async () => {
+        const back = await this.ask({ title: `Move “${g.name}” back?`, body: "This moves the folder on disk again.", confirm: "Move back" });
+        return back ? (await go(to, fromParent, start)) !== null : false;
+      },
+      redo: async () => (await go(g.path, toParent, at)) !== null
+    });
+    this.onNotice(`Moved ${g.name} into ${toParent ? toParent.split("/").pop() : "the board folder"}.`, () => void this.undo());
+  }
+
+  /** After a rename or move on disk: carry every layout record from `from` to
+   *  `to`, so nothing moves on the canvas (or, with `place`, the moved
+   *  folder's frame lands there). */
+  private async carry(from: string, to: string, folder: boolean, place?: { x: number; y: number }) {
+    const moved = this.board.groups.get(from);
+    const shift = place && moved ? { dx: place.x - moved.wx, dy: place.y - moved.wy } : null;
     const swap = (p: string) => (p === from ? to : folder && p.startsWith(`${from}/`) ? to + p.slice(from.length) : null);
     pinAll(this.board);
     this.persistUnplaced();
@@ -406,7 +456,13 @@ export class Session {
     if (folder) {
       for (const g of this.board.groups.values()) {
         const next = swap(g.path);
-        if (next) this.own.groups[next] = this.stamp<GroupRec>(groupRec(g));
+        if (!next) continue;
+        const rec = groupRec(g);
+        if (shift) {
+          rec.x = Math.round(rec.x + shift.dx);
+          rec.y = Math.round(rec.y + shift.dy);
+        }
+        this.own.groups[next] = this.stamp<GroupRec>(rec);
       }
       for (const p of [...this.keepEmpty]) {
         const next = swap(p);
@@ -418,7 +474,6 @@ export class Session {
     }
     await this.flush();
     await this.reload(true);
-    return to;
   }
 
   /** Rescan the disk and merge everyone's layout again. Calls that arrive

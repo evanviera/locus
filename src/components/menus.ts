@@ -32,9 +32,11 @@ export interface MenuActions {
   transform(fn: (items: ItemNode[]) => void): void;
   arrange(): void;
   sameSize(): void;
-  tidy(g: GroupNode): void;
+  tidy(g: GroupNode, resetSizes?: boolean): void;
   moveTo(items: ItemNode[], to: GroupNode, copy: boolean): void;
   intoNewFolder(items: ItemNode[]): void;
+  /** Move a folder on disk into another ("" = the board folder). */
+  moveFolder(g: GroupNode, toParent: string): void;
   newFolder(parent: { path: string; name: string }): void;
   renameFile(it: ItemNode): void;
   renameFolder(g: GroupNode): void;
@@ -81,6 +83,16 @@ function folderList(a: MenuActions, items: ItemNode[], copy: boolean): MenuEntry
     disabled: !copy && items.every((it) => it.group === g),
     run: () => a.moveTo(items, g, copy)
   }));
+}
+
+/** Where a folder can move: the board folder, or any folder outside it. */
+function folderTargets(a: MenuActions, g: GroupNode): MenuEntry[] {
+  const parent = g.path.includes("/") ? g.path.slice(0, g.path.lastIndexOf("/")) : "";
+  const top: MenuEntry = { label: `${a.board.rootName} (board folder)`, disabled: parent === "", run: () => a.moveFolder(g, "") };
+  const others = a.board.drawGroups
+    .filter((t) => t.path && t !== g && !t.path.startsWith(`${g.path}/`))
+    .map((t) => ({ label: t.label, disabled: t.path === parent, run: () => a.moveFolder(g, t.path) }));
+  return [top, ...others];
 }
 
 /** Right-click on an image or file tile. `items` is the selection (it includes `target`). */
@@ -173,7 +185,8 @@ export function itemMenu(a: MenuActions, target: ItemNode, items: ItemNode[]): M
   const g = target.group;
   const folder: MenuEntry[] = [
     { label: `Select everything in “${g.name}”`, run: () => a.select(g.items) },
-    { label: `Tidy “${g.name}” into rows`, disabled: g.mode === "auto", run: () => a.tidy(g) }
+    { label: `Tidy “${g.name}” into rows`, disabled: g.mode === "auto", run: () => a.tidy(g) },
+    { label: "Tidy and reset sizes", disabled: g.mode === "auto", run: () => a.tidy(g, true) }
   ];
   const studyPart: MenuEntry[] = study.length ? [...study, "-"] : [];
   return [...open, "-", ...studyPart, ...layer, "-", ...clip, "-", ...disk, "-", ...arrange, "-", ...folder];
@@ -202,12 +215,15 @@ export function groupMenu(a: MenuActions, g: GroupNode): MenuEntry[] {
     { label: "Fit folder", run: () => a.fitGroup(g) },
     { label: g.collapsed ? "Expand folder" : "Collapse folder", disabled: !g.items.length && !g.children.length, run: () => a.toggleCollapse(g) },
     { label: "Select everything in it", run: () => a.select(g.items) },
-    { label: "Tidy into rows", disabled: g.mode === "auto", run: () => a.tidy(g) },
+    { label: "Tidy into rows", disabled: g.mode === "auto" || !g.items.length, run: () => a.tidy(g) },
+    { label: "Tidy and reset sizes", disabled: g.mode === "auto" || !g.items.length, run: () => a.tidy(g, true) },
     { label: "Arrange folder…", run: () => a.arrangeFolder(g) },
     "-",
     { label: finder(a.isMac), run: () => a.reveal(g.path) },
     { label: "Copy path", run: () => a.copyText(a.fullPath(g.path), "Path") },
     { label: "Rename folder…", disabled: !g.path, run: () => a.renameFolder(g) },
+    ...(g.parent ? [{ label: `Move out of “${g.parent.name}”`, run: () => a.moveFolder(g, g.parent!.path.includes("/") ? g.parent!.path.slice(0, g.parent!.path.lastIndexOf("/")) : "") }] : []),
+    { label: "Move folder to", disabled: !g.path, submenu: g.path ? folderTargets(a, g) : [] },
     { label: "New folder inside…", run: () => a.newFolder(g) },
     "-",
     { label: "Export folder as PNG…", disabled: (!g.items.length && !g.children.length) || !!g.collapsed, run: () => a.exportPng(g) }

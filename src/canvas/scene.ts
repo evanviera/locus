@@ -44,6 +44,8 @@ export interface SceneEvents {
   dragOut(items: ItemNode[]): boolean;
   /** The collapse arrow on a folder's name. */
   toggleCollapse(path: string): void;
+  /** A folder dropped into another ("" = the board folder); `at` is where its frame goes. */
+  moveFolder(g: GroupNode, toParent: string, at: { x: number; y: number }): void;
 }
 
 /** A virtual group as drawn: a frame around its members. */
@@ -67,6 +69,16 @@ export class Scene {
   private matches: ItemNode[] = [];
   drag: Drag | null = null;
   dropTarget: GroupNode | null = null;
+  /** Where a drop would move files or a folder once the pointer has rested
+   *  ("top" = out to the board folder), and the hint shown by the pointer. */
+  dropTo: GroupNode | "top" | null = null;
+  dropHint: { text: string; x: number; y: number } | null = null;
+
+  clearDrop() {
+    this.dropTarget = null;
+    this.dropTo = null;
+    this.dropHint = null;
+  }
   private dirty = true;
   private raf = 0;
   space = false;
@@ -109,6 +121,8 @@ export class Scene {
   /** Color picker on: the pointer samples what's on screen. */
   picking = false;
   pointer: { x: number; y: number } | null = null;
+  /** Last pointer position over the canvas (local), for hints. */
+  lastPointer = { x: 0, y: 0 };
   lastColor: [number, number, number] | null = null;
 
   constructor(
@@ -166,13 +180,15 @@ export class Scene {
     this.textures.reserve(paths.size);
     this.textures.retain(paths);
     const old = new Set([...this.selection].map((it) => it.key));
+    const same = board === this.board;
     this.board = board;
     this.selection = new Set([...old].map((p) => board.items.get(p)).filter((x): x is ItemNode => !!x));
     if (this.selection.size !== old.size) this.events.selectionChanged(this.selection.size);
-    // A drag that started on the old board would edit nodes that are gone.
-    if (this.drag && this.drag.kind !== "pan" && this.drag.kind !== "marquee") {
+    // A drag that started on an old board would edit nodes that are gone.
+    // (The same board refreshed, as when notes or learned sizes save, keeps it.)
+    if (!same && this.drag && this.drag.kind !== "pan" && this.drag.kind !== "marquee") {
       this.drag = null;
-      this.dropTarget = null;
+      this.clearDrop();
     }
     if (this.zoomedOn) this.zoomedOn = board.items.get(this.zoomedOn.key) ?? null;
     if (this.cropTool.active) {
@@ -347,7 +363,7 @@ export class Scene {
 
     const cropping = this.cropTool.active;
     this.overlayLayer.draw(board, cam, { w: r.width, h: r.height }, cropping ? new Set() : this.selection, this.hierarchy, this.dropTarget, {
-      locked: this.canvasLocked, guides: this.guides, vgroups: this.vgroups
+      locked: this.canvasLocked, guides: this.guides, vgroups: this.vgroups, hint: this.dropHint
     });
     this.afterDraw(cam, { w: r.width, h: r.height });
     for (const f of this.followers) f(cam, { w: r.width, h: r.height });
@@ -439,7 +455,7 @@ export class Scene {
     const d = this.drag;
     if (!d) return false;
     this.drag = null;
-    this.dropTarget = null;
+    this.clearDrop();
     this.guides = { x: [], y: [] };
     this.overlayLayer.marquee.hidden = true;
     const before = "before" in d ? d.before : null;

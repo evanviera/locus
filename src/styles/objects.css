@@ -94,12 +94,16 @@
   position: absolute;
   top: 0;
   left: 0;
+  /* Above folder names (nested folders put names anywhere), so the group's
+     own name can always be grabbed; the frame itself lets clicks through. */
+  z-index: 1;
   border: 1px dashed var(--ui-border);
   border-radius: var(--ui-radius-sm);
   transform-origin: 0 0;
+  pointer-events: none;
 }
 
-/* Top right, so it never sits on a folder's name (those are on the left). */
+/* Top right, so it rarely sits on a folder's name (those are on the left). */
 .vgroup-label {
   position: absolute;
   bottom: 100%;

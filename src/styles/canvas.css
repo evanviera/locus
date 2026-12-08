@@ -172,6 +172,25 @@
   border: 1px solid var(--ui-accent-border);
 }
 
+/* What letting go would do: by the pointer while a drop target is lit. */
+.drop-hint {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: 260px;
+  padding: var(--ui-space-1) var(--ui-space-3);
+  color: var(--ui-text);
+  font-size: var(--ui-text-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--ui-surface-raised);
+  border: 1px solid var(--ui-accent-border);
+  border-radius: 4px;
+  pointer-events: none;
+  z-index: 6;
+}
+
 .stats,
 .selection-count {
   position: absolute;

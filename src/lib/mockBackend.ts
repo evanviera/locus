@@ -231,6 +231,18 @@ export function mockBackend(): Backend {
       setTimeout(() => emit("files-changed"), 50);
       return path;
     },
+    async moveFolder(path, toParent) {
+      const name = path.split("/").pop()!;
+      const next = toParent ? `${toParent}/${name}` : name;
+      if (toParent === path || toParent.startsWith(`${path}/`)) throw new Error("A folder can't go inside itself");
+      if (next === path) return path;
+      if (folders.some((f) => f.path === next)) throw new Error(`${toParent || "The board folder"} already has a folder named ${name}`);
+      const swap = (p: string) => (p === path ? next : p.startsWith(`${path}/`) ? next + p.slice(path.length) : p);
+      folders = folders.map((f) => ({ ...f, path: swap(f.path), parent: f.path === path ? toParent : f.parent === null ? null : swap(f.parent) }));
+      images = images.map((i) => ({ ...i, path: swap(i.path), folder: swap(i.folder) }));
+      setTimeout(() => emit("files-changed"), 50);
+      return next;
+    },
     async renamePath(path, name) {
       const parent = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
       const next = parent ? `${parent}/${name}` : name;

@@ -121,3 +121,32 @@ pub fn rename(root: &Path, rel: &str, new_name: &str) -> Result<String, String> 
     fs::rename(&src, &dest).map_err(|e| e.to_string())?;
     Ok(crate::scan::rel_path(root, &dest))
 }
+
+/// Move a folder (and everything in it) into another folder of the board
+/// ("" is the board folder itself). Returns its new board-relative path.
+pub fn move_folder(root: &Path, rel: &str, to_parent: &str) -> Result<String, String> {
+    if rel.is_empty() {
+        return Err("The board folder itself can't be moved".into());
+    }
+    let src = inside(root, rel)?;
+    if !src.is_dir() {
+        return Err(format!("{rel} is no longer on disk"));
+    }
+    let parent = if to_parent.is_empty() { root.to_path_buf() } else { inside(root, to_parent)? };
+    if !parent.is_dir() {
+        return Err(format!("{to_parent} is no longer on disk"));
+    }
+    if parent.starts_with(&src) {
+        return Err("A folder can't go inside itself".into());
+    }
+    let name = src.file_name().ok_or("No folder name")?;
+    let dest = parent.join(name);
+    if dest == src {
+        return Ok(rel.to_string());
+    }
+    if dest.exists() {
+        return Err(format!("{} already has a folder named {}", if to_parent.is_empty() { "The board folder" } else { to_parent }, name.to_string_lossy()));
+    }
+    fs::rename(&src, &dest).map_err(|e| e.to_string())?;
+    Ok(crate::scan::rel_path(root, &dest))
+}

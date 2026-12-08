@@ -108,7 +108,8 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       colorPicked: (rgb) => toolEvents.current.colorPicked(rgb),
       cropping: (on) => toolEvents.current.cropping(on),
       dragOut: (items) => objsRef.current.dragOut(items),
-      toggleCollapse: (path) => objsRef.current.toggleCollapse(path)
+      toggleCollapse: (path) => objsRef.current.toggleCollapse(path),
+      moveFolder: (g, to, at) => void session.moveFolder(g, to, at)
     });
     sceneRef.current = scene;
     scene.setGrayAll(tools.grayAll);
@@ -197,9 +198,9 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
   const arrange = () => sceneRef.current?.transformSelection(arrangeInRows);
   const sameSize = () => sceneRef.current?.transformSelection(matchSizes);
 
-  const tidyGroup = (g: GroupNode) => {
+  const tidyGroup = (g: GroupNode, resetSizes = false) => {
     const before = snapshot(g.items, [g]);
-    tidy(g);
+    tidy(g, resetSizes);
     layoutBoard(session.board);
     session.edit({ before, after: snapshot(g.items, [g]) }, "Tidy");
     session.onBoard(session.board, true);
@@ -241,6 +242,7 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       tidy: tidyGroup,
       moveTo: (items, to, copy) => void session.moveFiles(items, to, copy, session.belowContents(to, items[0])),
       intoNewFolder: (items) => void session.groupIntoNewFolder(items),
+      moveFolder: (g, to) => void session.moveFolder(g, to),
       newFolder: (parent) => void newFolder(parent),
       renameFile: (it) => void session.renameFile(it),
       renameFolder: (g) => void session.renameFolder(g),

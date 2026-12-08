@@ -9,6 +9,8 @@ export interface OverlayExtras {
   /** Snapping guides (world coordinates). */
   guides: { x: number[]; y: number[] };
   vgroups: VGroupView[];
+  /** What letting go would do, shown by the pointer (screen coordinates). */
+  hint?: { text: string; x: number; y: number } | null;
 }
 
 const VPAD = 14;
@@ -28,6 +30,7 @@ export class Overlay {
   private vgroupEls = new Map<string, HTMLDivElement>();
   readonly frame: HTMLDivElement;
   readonly marquee: HTMLDivElement;
+  private hint: HTMLDivElement;
 
   constructor(private root: HTMLElement) {
     this.frame = this.el("sel-frame");
@@ -35,6 +38,7 @@ export class Overlay {
       ["nw", "ne", "sw", "se"].map((c) => `<span class="sel-handle" data-handle="scale" data-corner="${c}"></span>`).join("") +
       '<span class="sel-rotate" data-handle="rotate"></span>';
     this.marquee = this.el("marquee");
+    this.hint = this.el("drop-hint");
   }
 
   private el(cls: string) {
@@ -77,16 +81,24 @@ export class Overlay {
       if (g.hidden) continue;
       if (g.wx > vx1 || g.wy > vy1 || g.wx + g.w < vx0 || g.wy + g.h < vy0) continue;
       const sw = g.w * zoom;
-      if (sw < (roomy ? 60 : 90) || g.h * zoom < 30) continue;
+      // A folded folder keeps its name (and the button that opens it) longer.
+      if (g.collapsed ? sw < 40 : sw < (roomy ? 60 : 90) || g.h * zoom < 30) continue;
       const inset = style === "bars" ? 10 : 2;
       const x = Math.max(4, sx(g.wx) + (roomy ? inset : 4));
-      const y = Math.max(4, roomy && style === "bars" ? sy(g.wy) + (LABEL * zoom - 20) / 2 : sy(g.wy + LABEL) - 24);
+      let y = Math.max(4, roomy && style === "bars" ? sy(g.wy) + (LABEL * zoom - 20) / 2 : sy(g.wy + LABEL) - 24);
       // Names stick to the edge of the view while their group is partly off
       // screen, but never run past the group's right or bottom edge.
       const room = sx(g.wx + g.w) - x;
-      if (room < 40 || y > sy(g.wy + g.h) - 24) continue;
+      if (room < 40 || (y > sy(g.wy + g.h) - 24 && !g.collapsed)) continue;
       const tagW = Math.min(room - 4, 16 + (g.name.length + 5) * 7);
-      if (!roomy && placed.some((r) => Math.abs(r.y - y) < 24 && x < r.x + r.w && r.x < x + tagW)) continue;
+      const hits = (ty: number) => placed.some((r) => Math.abs(r.y - ty) < 24 && x < r.x + r.w && r.x < x + tagW);
+      if (!roomy && hits(y)) {
+        // A subfolder's tag would sit on its parent's: drop it just inside
+        // its own frame instead of hiding the name.
+        const inside = Math.max(y + 24, sy(g.wy + LABEL) + 2);
+        if (inside > sy(g.wy + g.h) - 24 || hits(inside)) continue;
+        y = inside;
+      }
       placed.push({ x, y, w: tagW });
       seen.add(g);
       let label = this.labels.get(g);
@@ -145,6 +157,12 @@ export class Overlay {
 
     this.drawVGroups(extra.vgroups, sx, sy, zoom);
     this.drawGuides(extra.guides, sx, sy, view);
+    const hint = extra.hint;
+    this.hint.hidden = !hint;
+    if (hint) {
+      this.hint.textContent = hint.text;
+      this.hint.style.transform = `translate(${Math.min(hint.x + 16, view.w - 260)}px, ${hint.y + 18}px)`;
+    }
 
     // Selection: an outline per item (up to a limit) and one frame with
     // handles around the whole selection (rotated with it for a single item).
@@ -233,7 +251,10 @@ export class Overlay {
       }
       el.className = l.v ? "guide v" : "guide h";
       el.style.transform = l.v ? `translateX(${l.at}px)` : `translateY(${l.at}px)`;
-      el.style[l.v ? "height" : "width"] = `${l.v ? view.h : view.w}px`;
+      // Set both sides: an element reused for the other direction keeps its
+      // old inline size otherwise (a vertical guide as wide as the view).
+      el.style.width = l.v ? "1px" : `${view.w}px`;
+      el.style.height = l.v ? `${view.h}px` : "1px";
       el.hidden = false;
     });
     for (let i = lines.length; i < this.guideEls.length; i += 1) this.guideEls[i].hidden = true;

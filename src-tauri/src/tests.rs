@@ -431,3 +431,22 @@ fn reads_video_size_from_the_mp4_header() {
     std::fs::write(&bad, b"nope").unwrap();
     assert_eq!(crate::scan::header_size(&bad), Some((0, 0)));
 }
+
+#[test]
+fn move_folder_moves_a_subtree_and_refuses_bad_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    write_jpg(&dir.path().join("chars/heroes/boy/a.jpg"), 4, 4);
+    write_jpg(&dir.path().join("props/b.jpg"), 4, 4);
+    // Up a level, to the board folder.
+    assert_eq!(fsops::move_folder(dir.path(), "chars/heroes", "").unwrap(), "heroes");
+    assert!(dir.path().join("heroes/boy/a.jpg").exists());
+    assert!(!dir.path().join("chars/heroes").exists());
+    // Into another folder.
+    assert_eq!(fsops::move_folder(dir.path(), "heroes", "props").unwrap(), "props/heroes");
+    // Not into itself or its own subfolder, not the board folder, no clashes.
+    assert!(fsops::move_folder(dir.path(), "props", "props/heroes").is_err());
+    assert!(fsops::move_folder(dir.path(), "", "props").is_err());
+    fs::create_dir_all(dir.path().join("chars/heroes")).unwrap();
+    assert!(fsops::move_folder(dir.path(), "chars/heroes", "props").is_err());
+    assert!(fsops::move_folder(dir.path(), "../x", "props").is_err());
+}

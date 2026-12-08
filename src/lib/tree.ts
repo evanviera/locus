@@ -60,7 +60,9 @@ export function frameOne(g: GroupNode) {
   const own = ownBounds(g);
   let x0 = own?.x0 ?? Infinity, y0 = own?.y0 ?? Infinity, x1 = own?.x1 ?? -Infinity, y1 = own?.y1 ?? -Infinity;
   for (const c of g.children) {
-    if (c.hidden || c.pending) continue;
+    // A folded folder keeps its full width (a rolled-up bar), so nothing
+    // around it needs to move and its name stays easy to find.
+    if (c.pending || (c.hidden && !g.collapsed)) continue;
     x0 = Math.min(x0, c.wx - g.x);
     y0 = Math.min(y0, c.wy - g.y);
     x1 = Math.max(x1, c.wx + c.w - g.x);

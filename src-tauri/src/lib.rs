@@ -167,6 +167,11 @@ fn rename_path(webview: Webview, state: State<AppState>, path: String, name: Str
 }
 
 #[tauri::command]
+fn move_folder(webview: Webview, state: State<AppState>, path: String, to_parent: String) -> Result<String, String> {
+    fsops::move_folder(&current_root(&state, &webview)?, &path, &to_parent)
+}
+
+#[tauri::command]
 fn import_files(webview: Webview, state: State<AppState>, sources: Vec<String>, to_folder: String) -> Result<Vec<String>, String> {
     fsops::import(&current_root(&state, &webview)?, &sources, &to_folder)
 }
@@ -451,6 +456,7 @@ pub fn run() {
             compact_layout,
             move_image,
             rename_path,
+            move_folder,
             import_files,
             import_bytes,
             import_url,

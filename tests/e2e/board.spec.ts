@@ -248,7 +248,7 @@ test("right-click on an image: Move to › folder asks, then moves the file", as
   const path = "Mood/mood_004.jpg";
   await rightClick(page, await centerOf(page, path));
   for (const label of ["Zoom to image", "View full size", "Copy image", "Copy path", "Rename…", "Bring to front", "Send to back", "Rotate and flip", "Reset size"]) {
-    await expect(item(page, label)).toBeVisible();
+    await expect(page.getByRole("menuitem", { name: new RegExp(`^${label}`) })).toBeVisible();
   }
   await item(page, "Move to").hover();
   await item(page, "Props").click();
@@ -460,4 +460,46 @@ test("Escape during a drag puts the image back", async ({ page }) => {
   expect(after.y).toBeCloseTo(from.y, 0);
   const mode = await page.evaluate(() => (window as unknown as { __locus: Hook }).__locus.session.board.groups.get("Mood") as unknown as { mode: string });
   expect(mode.mode).toBe("auto");
+});
+
+// ---------- folders inside folders ----------
+
+const hasItem = (page: Page, p: string) => page.evaluate((x) => (window as unknown as { __locus: Hook }).__locus.session.board.items.has(x), p);
+
+test("Move out of “parent” moves a subfolder up a level on disk, and Undo puts it back", async ({ page }) => {
+  await open(page, 120);
+  const label = page.locator('.group-label[data-group="Characters/Heroes"]');
+  const box = (await label.boundingBox())!;
+  await rightClick(page, { x: box.x + 10, y: box.y + 8 });
+  await item(page, "Move out of “Characters”").click();
+  const dialog = page.getByTestId("confirm");
+  await expect(dialog).toContainText("Move the folder “Heroes” into the board folder?");
+  await dialog.getByRole("button", { name: "Move", exact: true }).click();
+  await expect.poll(() => hasItem(page, "Heroes/Boy/boy_001.jpg")).toBe(true);
+  expect(await hasItem(page, "Characters/Heroes/Boy/boy_001.jpg")).toBe(false);
+  await expect(page.locator('.group-label[data-group="Heroes"]')).toHaveCount(1);
+  await page.keyboard.press("Control+z");
+  await expect(dialog).toContainText("Move “Heroes” back?");
+  await page.keyboard.press("Enter");
+  await expect.poll(() => hasItem(page, "Characters/Heroes/Boy/boy_001.jpg")).toBe(true);
+});
+
+test("dragging a subfolder's name outside its parent and resting there moves the folder out", async ({ page }) => {
+  await open(page, 120);
+  await page.getByRole("button", { name: /^Characters/ }).click();
+  await page.waitForTimeout(500);
+  const box = (await page.locator('.group-label[data-group="Characters/Crowd"]').boundingBox())!;
+  const parent = await page.evaluate(() => {
+    const { scene, session } = (window as unknown as { __locus: Hook }).__locus;
+    const g = session.board.groups.get("Characters")!;
+    const host = document.querySelector("[data-testid=canvas]")!.getBoundingClientRect();
+    return { top: host.top + (g.wy - scene.cam.y) * scene.cam.zoom };
+  });
+  // Up and out over the top edge of "Characters", into empty canvas.
+  await drag(page, { x: box.x + 10, y: box.y + 8 }, { x: box.x + 10, y: Math.max(60, parent.top - 60) }, false, 700);
+  const dialog = page.getByTestId("confirm");
+  await expect(dialog).toContainText("Move the folder “Crowd” into the board folder?");
+  await dialog.getByRole("button", { name: "Cancel" }).click();
+  // Cancel leaves it inside, back where it was.
+  expect(await hasItem(page, "Characters/Crowd/crowd_001.jpg")).toBe(true);
 });
