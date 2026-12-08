@@ -33,6 +33,7 @@ Part of the [Forme](https://forme.md) suite. Branding follows [evanviera/forme-b
 | Group without moving files | ⌘G groups the selection (any folders); drag the group's name to move them together, double-click it to rename; ⇧⌘G ungroups |
 | Lock | `L` locks the selection in place (shared); ⇧L locks the whole canvas, just for you. Dragging something locked pans |
 | Opacity | Right-click > Opacity |
+| Push to one side | ⌘ + arrow keys (Ctrl on Windows) push the selection left, right, up or down: each image slides that way until it meets another, so rows and columns pack tight (like PureRef's Align) |
 | Align, distribute, same size | Right-click a selection > Align and distribute / Make the same. Dragged images snap to their neighbors' edges and centers (hold ⌘ to stop snapping) |
 | Collapse a folder | The arrow by its name, or in the sidebar. Just for you |
 | Saved views | The + by Views in the sidebar; ⌘1 to ⌘9 jump to them. Shared with everyone on the folder |

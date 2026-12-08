@@ -86,6 +86,46 @@ export function alignItems(items: ItemNode[], edge: AlignEdge) {
   }
 }
 
+export type PushDir = "left" | "right" | "up" | "down";
+
+/** ⌘/Ctrl + arrow pushes the selection that way. */
+export function pushKey(key: string): PushDir | null {
+  switch (key) {
+    case "ArrowLeft": return "left";
+    case "ArrowRight": return "right";
+    case "ArrowUp": return "up";
+    case "ArrowDown": return "down";
+  }
+  return null;
+}
+
+/**
+ * Push the selection against one side, PureRef style (⌘/Ctrl + arrow): each
+ * image slides toward that edge of the selection until it meets another
+ * image in its path, leaving a small gap. Rows and columns pack tight.
+ */
+export function pushItems(items: ItemNode[], dir: PushDir) {
+  if (items.length < 2) return;
+  const across = dir === "left" || dir === "right";
+  // Work in a frame where "toward the edge" is always toward smaller numbers.
+  const s = dir === "left" || dir === "up" ? 1 : -1;
+  const lo = (it: ItemNode) => (across ? (s > 0 ? it.minX : -it.maxX) : s > 0 ? it.minY : -it.maxY);
+  const hi = (it: ItemNode) => (across ? (s > 0 ? it.maxX : -it.minX) : s > 0 ? it.maxY : -it.minY);
+  const inPath = (a: ItemNode, b: ItemNode) =>
+    across ? a.minY < b.maxY && b.minY < a.maxY : a.minX < b.maxX && b.minX < a.maxX;
+  const gap = Math.max(2, (median(items.map((it) => it.wh)) / 220) * GAP);
+  const edge = Math.min(...items.map(lo));
+  const placed: ItemNode[] = [];
+  for (const it of [...items].sort((a, b) => lo(a) - lo(b))) {
+    let at = edge;
+    for (const p of placed) if (inPath(it, p)) at = Math.max(at, hi(p) + gap);
+    const d = (at - lo(it)) * s;
+    if (across) shift(it, d, 0);
+    else shift(it, 0, d);
+    placed.push(it);
+  }
+}
+
 /** Even gaps between images, keeping the first and last where they are. */
 export function distribute(items: ItemNode[], axis: "x" | "y") {
   if (items.length < 3) return;

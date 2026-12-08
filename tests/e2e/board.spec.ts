@@ -503,3 +503,29 @@ test("dragging a subfolder's name outside its parent and resting there moves the
   // Cancel leaves it inside, back where it was.
   expect(await hasItem(page, "Characters/Crowd/crowd_001.jpg")).toBe(true);
 });
+
+test("⌘/Ctrl + arrow keys push the selection to one side, and Undo puts it back", async ({ page }) => {
+  await open(page);
+  const paths = ["Mood/mood_002.jpg", "Mood/mood_009.jpg", "Mood/mood_015.jpg"];
+  const boxes = () => page.evaluate((ps) => {
+    const { session } = (window as unknown as { __locus: Hook }).__locus;
+    return ps.map((p) => { const it = session.board.items.get(p)!; return { x: it.wx, y: it.wy, w: it.ww, h: it.wh }; });
+  }, paths);
+  await page.evaluate((ps) => {
+    const { scene, session } = (window as unknown as { __locus: { scene: { select(xs: unknown[]): void }; session: Hook["session"] } }).__locus;
+    scene.select(ps.map((p) => session.board.items.get(p)!));
+  }, paths);
+  const before = await boxes();
+  const left = Math.min(...before.map((b) => b.x));
+  await page.keyboard.press("Control+ArrowLeft");
+  const after = await boxes();
+  expect(after).not.toEqual(before);
+  // Something touches the selection's left edge, nothing overlaps, nothing moved up or down.
+  expect(Math.min(...after.map((b) => b.x))).toBeCloseTo(left, 3);
+  after.forEach((b, i) => expect(b.y).toBeCloseTo(before[i].y, 3));
+  for (const a of after) for (const b of after) {
+    if (a !== b) expect(a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h).toBe(false);
+  }
+  await page.keyboard.press("Control+z");
+  (await boxes()).forEach((b, i) => { expect(b.x).toBeCloseTo(before[i].x, 3); expect(b.y).toBeCloseTo(before[i].y, 3); });
+});
