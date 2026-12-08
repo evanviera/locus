@@ -2,7 +2,7 @@ import {
   type GroupNode, type ItemNode, freeze, headerAt, itemAt, layoutBoard, layoutGroup, pinAll
 } from "../lib/board.js";
 import { type Snapshot, applySnapshot, beforeEdit, snapshot } from "./edits.js";
-import { type Rect, anchorFor, dropTargetAt } from "./picking.js";
+import { type Rect, anchorFor, dropTargetAt, folderDropAt } from "./picking.js";
 import type { Scene } from "./scene";
 import { type SnapTargets, snapBox, snapTargets } from "./snap.js";
 import { selectionBounds } from "./overlay.js";
@@ -15,6 +15,34 @@ import { descendants } from "../lib/tree.js";
 /** How long the pointer rests on a folder before a drop would move files into it. */
 export const DROP_DWELL = 450;
 
+type DropTo = GroupNode | "top" | null;
+
+/** Every visible frame as it is now: drop targets are judged against these,
+ *  so frames growing around the dragged things don't change the answer. */
+function startFrames(s: Scene): Map<GroupNode, Rect> {
+  return new Map(s.board!.drawGroups.filter((g) => !g.hidden).map((g) => [g, { x0: g.wx, y0: g.wy, x1: g.wx + g.w, y1: g.wy + g.h }]));
+}
+
+/** A drop target lights up (with a hint by the pointer) only once the
+ *  pointer has rested on it, so passing over frames doesn't flash them. */
+function rest(s: Scene, d: { cand?: DropTo; dwell?: ReturnType<typeof setTimeout> }, cand: DropTo, p: { x: number; y: number }, text: (t: GroupNode | "top") => string) {
+  if (cand === d.cand) {
+    if (s.dropHint) s.dropHint = { ...s.dropHint, x: p.x, y: p.y };
+    return;
+  }
+  d.cand = cand;
+  s.clearDrop();
+  clearTimeout(d.dwell);
+  if (!cand) return;
+  d.dwell = setTimeout(() => {
+    if (s.drag !== d || d.cand !== cand) return;
+    s.dropTo = cand;
+    s.dropTarget = cand === "top" ? null : cand;
+    s.dropHint = { text: text(cand), x: s.lastPointer.x, y: s.lastPointer.y };
+    s.invalidate();
+  }, DROP_DWELL);
+}
+
 export type Drag =
   | { kind: "pan"; sx: number; sy: number; cx: number; cy: number }
   | {
@@ -24,10 +52,13 @@ export type Drag =
       snap?: SnapTargets | null;
       box0?: { x0: number; y0: number; x1: number; y1: number };
       /** The folder under the pointer, and the timer that lights it up once the pointer rests there. */
-      cand?: GroupNode | null;
+      cand?: DropTo;
       dwell?: ReturnType<typeof setTimeout>;
     }
-  | { kind: "group"; g: GroupNode; sx: number; sy: number; starts: Map<GroupNode, { x: number; y: number }>; before: Snapshot; moved: boolean }
+  | {
+      kind: "group"; g: GroupNode; sx: number; sy: number; starts: Map<GroupNode, { x: number; y: number }>; before: Snapshot; moved: boolean;
+      frames?: Map<GroupNode, Rect>; cand?: DropTo; dwell?: ReturnType<typeof setTimeout>;
+    }
   | { kind: "scale"; items: ItemNode[]; before: Snapshot; ax: number; ay: number; d0: number; starts: Map<ItemNode, { cx: number; cy: number; w: number }>; moved?: boolean }
   | { kind: "rotate"; it: ItemNode; before: Snapshot; a0: number; r0: number; moved?: boolean }
   | { kind: "marquee"; sx: number; sy: number; additive: boolean };
@@ -132,6 +163,7 @@ export function onDown(s: Scene, e: PointerEvent) {
 }
 
 export function onMove(s: Scene, e: PointerEvent) {
+  s.lastPointer = s.local(e);
   if (s.picking) {
     s.pointer = s.local(e);
     s.invalidate();
@@ -158,7 +190,7 @@ export function onMove(s: Scene, e: PointerEvent) {
       if (!d.before) {
         // First real movement: remember where every frame was (drop
         // targets are judged against those), then lift the images on top.
-        d.frames = new Map(s.board.drawGroups.filter((g) => !g.hidden).map((g) => [g, { x0: g.wx, y0: g.wy, x1: g.wx + g.w, y1: g.wy + g.h }]));
+        d.frames = startFrames(s);
         d.before = beforeEdit(s.board, [...d.starts.keys()]);
         for (const it of d.starts.keys()) freeze(it.group);
         const lifted = [...d.starts.keys()].sort((a, b) => a.order - b.order);
@@ -194,31 +226,24 @@ export function onMove(s: Scene, e: PointerEvent) {
         touched.add(it.group);
       }
       // Instances never move their file, so they have no drop target.
-      // A folder lights up as a drop target only once the pointer rests on
-      // it, so passing over frames while arranging doesn't flash them.
       const cand = d.noDrop || moving.some((it) => it.inst) ? null : dropTargetAt(d.frames!, moving, w);
-      if (cand !== d.cand) {
-        d.cand = cand;
-        s.dropTarget = null;
-        clearTimeout(d.dwell);
-        if (cand) {
-          d.dwell = setTimeout(() => {
-            if (s.drag !== d || d.cand !== cand) return;
-            s.dropTarget = cand;
-            s.invalidate();
-          }, DROP_DWELL);
-        }
-      }
+      const what = moving.length === 1 ? `“${moving[0].img.name}”` : `${moving.length} files`;
+      rest(s, d, cand, p, (t) => `${e.altKey ? "Copy" : "Move"} ${what} to “${t === "top" ? "" : t.name}”`);
       break;
     }
     case "group": {
       if (!d.moved && Math.hypot(w.x - d.sx, w.y - d.sy) * s.cam.zoom < 4) return;
+      if (!d.moved) d.frames = startFrames(s);
       d.moved = true;
       for (const [n, st] of d.starts) {
         n.x = st.x + (w.x - d.sx);
         n.y = st.y + (w.y - d.sy);
         touched.add(n);
       }
+      // Rest on another folder to move this one into it on disk, or, for a
+      // folder inside another, outside its parent to move it out.
+      const g = d.g;
+      rest(s, d, folderDropAt(d.frames!, g, w), p, (t) => (t === "top" ? `Move “${g.name}” out to the board folder` : `Move “${g.name}” into “${t.name}”`));
       break;
     }
     case "scale": {
@@ -266,7 +291,7 @@ export function onUp(s: Scene, e: PointerEvent) {
   const d = s.drag;
   s.drag = null;
   s.guides = { x: [], y: [] };
-  if (d?.kind === "items") clearTimeout(d.dwell);
+  if (d?.kind === "items" || d?.kind === "group") clearTimeout(d.dwell);
   if (!d || !s.board) return;
   const p = s.local(e);
   const board = s.board;
@@ -284,8 +309,8 @@ export function onUp(s: Scene, e: PointerEvent) {
         }
         break;
       }
-      const target = s.dropTarget;
-      s.dropTarget = null;
+      const target = s.dropTo === "top" ? null : s.dropTo;
+      s.clearDrop();
       const items = [...d.starts.keys()];
       if (target && !d.noDrop && !items.some((it) => it.inst) && items.every((it) => it.group !== target)) {
         const w = s.toWorld(p.x, p.y);
@@ -296,10 +321,22 @@ export function onUp(s: Scene, e: PointerEvent) {
       emit(d.before);
       break;
     }
-    case "group":
+    case "group": {
+      clearTimeout(d.dwell);
+      const to = s.dropTo;
+      s.clearDrop();
+      if (d.moved && to) {
+        const at = { x: d.g.wx, y: d.g.wy };
+        applySnapshot(board, d.before);
+        s.events.moveFolder(d.g, to === "top" ? "" : to.path, at);
+        break;
+      }
       if (d.moved) emit(d.before);
+      // A click on a folded folder opens it again; on an open one, selects its images.
+      else if (d.g.collapsed) s.events.toggleCollapse(d.g.path);
       else s.select(d.g.items, e.shiftKey || e.metaKey);
       break;
+    }
     case "scale":
     case "rotate":
       // A click on a handle that didn't drag changes nothing (and keeps a

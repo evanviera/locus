@@ -5,10 +5,10 @@ import { expect, test, type Page } from "@playwright/test";
 
 type Node = { key: string; path: string; wx: number; wy: number; ww: number; wh: number; opacity: number; locked: boolean; group: { path: string; collapsed?: boolean } };
 type Hook = {
-  scene: { cam: { x: number; y: number; zoom: number }; selection: Set<Node>; select(items: Node[]): void; fitItems(items: Node[]): void; transformSelection(fn: (xs: Node[]) => void, all?: boolean): void };
+  scene: { cam: { x: number; y: number; zoom: number }; selection: Set<Node>; select(items: Node[]): void; fitItems(items: Node[]): void; transformSelection(fn: (xs: Node[]) => void, all?: boolean): void; invalidate(): void };
   session: {
     own: { items: Record<string, Record<string, unknown>>; objects?: Record<string, Record<string, unknown>> };
-    board: { items: Map<string, Node>; drawItems: Node[]; groups: Map<string, { collapsed?: boolean; items: Node[] }> };
+    board: { items: Map<string, Node>; drawItems: Node[]; groups: Map<string, { collapsed?: boolean; items: Node[]; w: number; wx: number; wy: number }> };
     undo(): Promise<void>;
   };
 };
@@ -278,4 +278,30 @@ test("D turns drawing on: marks are shared objects, the eraser and undo work, im
   await expect(page.getByRole("toolbar", { name: "Drawing" })).toHaveCount(0);
   await page.keyboard.press("ControlOrMeta+z");
   await expect(page.locator("svg.marks path.mark")).toHaveCount(2);
+});
+
+test("a folded folder keeps its width and name, and a click on it opens it again", async ({ page }) => {
+  await open(page);
+  const w = await hook(page, (h) => h.session.board.groups.get("Characters")!.w);
+  const others = await hook(page, (h) => { const g = h.session.board.groups.get("Props")!; return [g.wx, g.wy]; });
+  await page.locator('.group-label[data-group="Characters"] .fold').click();
+  expect(await hook(page, (h) => !!h.session.board.groups.get("Characters")!.collapsed)).toBe(true);
+  // Folding is a rolled-up bar: same width, and nothing else moves.
+  expect(await hook(page, (h) => h.session.board.groups.get("Characters")!.w)).toBeCloseTo(w, 0);
+  expect(await hook(page, (h) => { const g = h.session.board.groups.get("Props")!; return [g.wx, g.wy]; })).toEqual(others);
+  const label = page.locator('.group-label[data-group="Characters"]');
+  await expect(label).toBeVisible();
+  const box = (await label.boundingBox())!;
+  await page.mouse.click(box.x + 20, box.y + box.height / 2);
+  await expect.poll(() => hook(page, (h) => !!h.session.board.groups.get("Characters")!.collapsed)).toBe(false);
+});
+
+test("a snapping guide is always a thin line, whichever way it runs", async ({ page }) => {
+  await open(page);
+  await hook(page, (h) => { (h.scene as unknown as { guides: unknown }).guides = { x: [], y: [100] }; h.scene.invalidate(); });
+  await page.waitForTimeout(100);
+  await hook(page, (h) => { (h.scene as unknown as { guides: unknown }).guides = { x: [100], y: [] }; h.scene.invalidate(); });
+  await page.waitForTimeout(100);
+  const box = (await page.locator(".guide.v:not([hidden])").first().boundingBox())!;
+  expect(box.width).toBeLessThanOrEqual(2);
 });

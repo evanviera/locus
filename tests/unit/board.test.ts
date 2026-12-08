@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { justify, shelf, skyline } from "../../src/lib/pack";
-import { buildBoard, freeze, groupRec, layoutBoard, itemRec, pinAll, type Board } from "../../src/lib/board";
+import { buildBoard, freeze, groupRec, layoutBoard, itemRec, pinAll, tidy, type Board } from "../../src/lib/board";
 import { descendants, isAncestor } from "../../src/lib/tree";
 import type { GroupNode } from "../../src/lib/board";
 import type { MergedLayout, ScanResult } from "../../src/types";
@@ -290,5 +290,31 @@ describe("arrangeBoard", () => {
     const again = buildBoard(scan(), { ...emptyLayout, groups: { a: { ...rec, t: 1, by: "x" } } }, null);
     expect(again.groups.get("a")!.pad).toBe(40);
     expect(again.groups.get("a")!.sort).toBe("size");
+  });
+
+  it("tidy keeps the sizes people gave images; Tidy and reset sizes brings back the default", () => {
+    const board = buildBoard(scan(), emptyLayout, null);
+    const g = board.groups.get("c")!;
+    const base = g.items[0].w;
+    freeze(g);
+    g.items[0].w = base * 2.5;
+    g.items[1].rot = 30;
+    layoutBoard(board);
+    tidy(g);
+    layoutBoard(board);
+    expect(g.mode).toBe("free");
+    expect(g.items[0].w).toBeCloseTo(base * 2.5, 5);
+    expect(g.items[1].rot).toBe(0);
+    // Rows: nothing overlaps.
+    const boxes = g.items.map((it) => ({ x0: it.wx, y0: it.wy, x1: it.wx + it.ww, y1: it.wy + it.wh }));
+    for (let i = 0; i < boxes.length; i += 1)
+      for (let j = i + 1; j < boxes.length; j += 1) {
+        const a = boxes[i], b = boxes[j];
+        expect(a.x1 <= b.x0 + 0.01 || b.x1 <= a.x0 + 0.01 || a.y1 <= b.y0 + 0.01 || b.y1 <= a.y0 + 0.01).toBe(true);
+      }
+    tidy(g, true);
+    layoutBoard(board);
+    expect(g.mode).toBe("auto");
+    expect(g.items[0].w).toBeCloseTo(g.items[1].w * (g.items[0].aspect / g.items[1].aspect), 3);
   });
 });

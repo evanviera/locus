@@ -14,6 +14,8 @@ export interface Backend {
   moveImage(from: string, toFolder: string, copy: boolean): Promise<string>;
   /** Rename a file or folder in place; returns its new path. */
   renamePath(path: string, name: string): Promise<string>;
+  /** Move a folder into another one ("" = the board folder). Its new path. */
+  moveFolder(path: string, toParent: string): Promise<string>;
   /** Save bytes (pasted or dropped in) as a new file; returns its path. */
   importBytes(toFolder: string, name: string, bytes: Uint8Array): Promise<string>;
   /** Download an image from the web into a folder; returns its path. */
@@ -61,6 +63,7 @@ async function tauriBackend(): Promise<Backend> {
     compactLayout: () => invoke("compact_layout"),
     moveImage: (from, toFolder, copy) => invoke("move_image", { from, toFolder, copy }),
     renamePath: (path, name) => invoke("rename_path", { path, name }),
+    moveFolder: (path, toParent) => invoke("move_folder", { path, toParent }),
     importBytes: (toFolder, name, bytes) =>
       invoke("import_bytes", bytes, { headers: { "x-folder": encodeURIComponent(toFolder), "x-name": encodeURIComponent(name) } }),
     importUrl: (url, toFolder, name) => invoke("import_url", { url, toFolder, name: name ?? null }),

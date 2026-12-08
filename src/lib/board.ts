@@ -1,5 +1,5 @@
 import type { Crop, GroupMode, GroupRec, ImageEntry, InstanceRec, ItemRec, MergedLayout, ScanResult } from "../types";
-import { justify } from "./pack.js";
+import { justify, shelf } from "./pack.js";
 import { frameAll, frameOne, linkTree, placeFresh } from "./tree.js";
 import { cropRatio, validCrop } from "./crop.js";
 
@@ -497,16 +497,39 @@ export function itemOrder(sort: ItemSort): (a: ItemNode, b: ItemNode) => number 
   }
 }
 
-/** Back to tidy rows, in the group's sort order, at its current width. */
-export function tidy(g: GroupNode) {
-  g.mode = "auto";
+/** Tidy rows in the group's sort order, each image keeping the size it was
+ *  given (scaled-up references stay big). Straightens rotations; flips stay.
+ *  With `resetSizes`, back to automatic rows of one height instead. */
+export function tidy(g: GroupNode, resetSizes = false) {
   g.hasRec = true;
   for (const it of g.items) {
     it.rot = 0;
-    it.fx = false;
-    it.fy = false;
     it.z = 0;
+    if (resetSizes) {
+      it.fx = false;
+      it.fy = false;
+    }
   }
+  if (resetSizes || g.mode === "auto") {
+    g.mode = "auto";
+    return;
+  }
+  const items = [...g.items].sort(itemOrder(g.sort));
+  const sizes = items.map((it) => ({ w: it.w, h: it.w / it.aspect }));
+  const old = ownBounds(g);
+  const widest = Math.max(0, ...sizes.map((s) => s.w));
+  const area = sizes.reduce((a, s) => a + (s.w + g.gap) * (s.h + g.gap), 0);
+  // About as wide as the folder was, but never a single tall column.
+  const width = Math.max(widest, Math.min(old ? old.x1 - old.x0 : Infinity, Math.sqrt(area * 2.2)), Math.sqrt(area));
+  const boxes = shelf(sizes, width, g.gap).boxes;
+  const x0 = old?.x0 ?? 0;
+  const y0 = old?.y0 ?? 0;
+  items.forEach((it, i) => {
+    it.x = x0 + boxes[i].x;
+    it.y = y0 + boxes[i].y;
+    it.unplaced = false;
+  });
+  g.mode = "free";
 }
 
 const contains = (g: GroupNode, x: number, y: number) => x >= g.wx && x <= g.wx + g.w && y >= g.wy && y <= g.wy + g.h;
@@ -526,7 +549,7 @@ export function groupAt(board: Board, x: number, y: number): GroupNode | null {
 export function headerAt(board: Board, x: number, y: number): GroupNode | null {
   let hit: GroupNode | null = null;
   for (const g of board.drawGroups) {
-    if (!g.hidden && x >= g.wx && x <= g.wx + g.w && y >= g.wy && y <= g.wy + LABEL + g.pad && (!hit || g.w * g.h < hit.w * hit.h)) hit = g;
+    if (!g.hidden && x >= g.wx && x <= g.wx + g.w && y >= g.wy && y <= g.wy + (g.collapsed ? g.h : LABEL + g.pad) && (!hit || g.w * g.h < hit.w * hit.h)) hit = g;
   }
   return hit;
 }

@@ -41,3 +41,25 @@ export function dropTargetAt(frames: Map<GroupNode, Rect>, items: ItemNode[], w:
   return hit && items.some((it) => it.group !== hit) ? hit : null;
 }
 
+
+/** Where a dragged folder would move on disk: the smallest frame under the
+ *  pointer outside the folder itself (none if that is where it already is);
+ *  for a folder inside another, "top" (the board folder) when the pointer is
+ *  outside every frame and outside its parent. */
+export function folderDropAt(frames: Map<GroupNode, Rect>, g: GroupNode, w: { x: number; y: number }): GroupNode | "top" | null {
+  let hit: GroupNode | null = null;
+  let area = Infinity;
+  for (const [f, r] of frames) {
+    if (f === g || isAncestor(g, f)) continue;
+    if (w.x < r.x0 || w.x > r.x1 || w.y < r.y0 || w.y > r.y1) continue;
+    const a = (r.x1 - r.x0) * (r.y1 - r.y0);
+    if (a < area) {
+      hit = f;
+      area = a;
+    }
+  }
+  // The board folder's own frame stands for the board folder.
+  if (hit && !hit.path) return g.parent ? "top" : null;
+  if (hit) return hit === g.parent ? null : hit;
+  return g.parent ? "top" : null;
+}
