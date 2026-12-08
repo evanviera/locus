@@ -1,6 +1,6 @@
 import { type Board, type GroupNode, type ItemNode, ROW_H, isFile, sourceOf, sourcesOf } from "../lib/board.js";
 import type { MenuEntry, MenuItem } from "./ContextMenu";
-import { type AlignEdge, type NormalizeBy, alignItems, distribute, normalize } from "../lib/arrange.js";
+import { type AlignEdge, type NormalizeBy, type PushDir, alignItems, distribute, normalize, pushItems } from "../lib/arrange.js";
 
 // The right-click menus: on images and files, on a folder group (its name or
 // frame), and on empty canvas. Anything that changes files on disk asks first
@@ -194,7 +194,11 @@ export function itemMenu(a: MenuActions, target: ItemNode, items: ItemNode[]): M
 
 function alignMenu(a: MenuActions): MenuEntry[] {
   const al = (label: string, edge: AlignEdge): MenuEntry => ({ label, run: () => a.transform((xs) => alignItems(xs, edge)) });
+  const m = MOD(a.isMac);
+  const push = (label: string, dir: PushDir, key: string): MenuEntry => ({ label, hint: `${m}${key}`, run: () => a.transform((xs) => pushItems(xs, dir)) });
   return [
+    push("Push left", "left", "←"), push("Push right", "right", "→"), push("Push up", "up", "↑"), push("Push down", "down", "↓"),
+    "-",
     al("Align left edges", "left"), al("Align centers", "hcenter"), al("Align right edges", "right"),
     "-",
     al("Align top edges", "top"), al("Align middles", "vcenter"), al("Align bottom edges", "bottom"),

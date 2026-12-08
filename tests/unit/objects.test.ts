@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { COLLAPSED_H, buildBoard, freeze, itemRec, layoutBoard } from "../../src/lib/board";
-import { alignItems, distribute, normalize } from "../../src/lib/arrange";
+import { alignItems, distribute, normalize, pushItems, pushKey } from "../../src/lib/arrange";
 import { notePlace, renderNote } from "../../src/lib/notes";
 import { snapBox } from "../../src/canvas/snap";
 import { BoardObjects } from "../../src/lib/objects";
@@ -48,6 +48,37 @@ describe("align, distribute, normalize", () => {
     layoutBoard(board);
     const mid = (items[0].minY + items[0].maxY) / 2;
     items.forEach((it) => expect((it.minY + it.maxY) / 2).toBeCloseTo(mid, 6));
+  });
+
+  it("pushes the selection to one side, packing images in each other's path (⌘ + arrows)", () => {
+    const { board, items } = scattered();
+    const [one, two, three] = items;
+    const x0 = one.minX;
+    const ys = items.map((it) => it.minY);
+    pushItems(items, "left");
+    layoutBoard(board);
+    // one is already at the left edge; three sits beside it (same rows); two has a clear path.
+    expect(one.minX).toBeCloseTo(x0, 6);
+    expect(two.minX).toBeCloseTo(x0, 6);
+    expect(three.minX).toBeGreaterThan(one.maxX);
+    expect(three.minX - one.maxX).toBeLessThan(20);
+    items.forEach((it, i) => expect(it.minY).toBeCloseTo(ys[i], 6));
+
+    for (const dir of ["left", "right", "up", "down"] as const) {
+      const { board, items } = scattered();
+      const edge = (it: (typeof items)[0]) => (dir === "left" ? it.minX : dir === "right" ? it.maxX : dir === "up" ? it.minY : it.maxY);
+      const want = dir === "left" || dir === "up" ? Math.min(...items.map(edge)) : Math.max(...items.map(edge));
+      pushItems(items, dir);
+      layoutBoard(board);
+      expect(items.some((it) => Math.abs(edge(it) - want) < 1e-6)).toBe(true);
+      for (const a of items) for (const b of items) {
+        if (a === b) continue;
+        const overlap = a.minX < b.maxX && b.minX < a.maxX && a.minY < b.maxY && b.minY < a.maxY;
+        expect(overlap).toBe(false);
+      }
+    }
+    expect(pushKey("ArrowDown")).toBe("down");
+    expect(pushKey("a")).toBeNull();
   });
 
   it("spaces images evenly, keeping the outer two in place", () => {

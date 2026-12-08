@@ -3,7 +3,7 @@ import type { LoadedThumb, Tier } from "../types";
 import type { Backend } from "../ipc";
 import type { GroupNode, ItemNode } from "../lib/board";
 import { isFile, layoutBoard, tidy } from "../lib/board.js";
-import { arrangeInRows, matchSizes } from "../lib/arrange.js";
+import { arrangeInRows, matchSizes, pushItems, pushKey } from "../lib/arrange.js";
 import type { Session } from "../lib/session";
 import { Scene, snapshot } from "../canvas/scene.js";
 import { FOLDER_STYLES, type FolderStyle, type Theme, prefs } from "../lib/prefs.js";
@@ -335,6 +335,13 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
       if (!typing && tools.key(e)) return;
       if (!typing && objsRef.current.key(e)) return;
       const mod = e.metaKey || e.ctrlKey;
+      const push = mod && !typing && !e.shiftKey && !e.altKey ? pushKey(e.key) : null;
+      if (push) {
+        // PureRef's align keys: push the selection against that side.
+        e.preventDefault();
+        scene.transformSelection((xs) => pushItems(xs, push));
+        return;
+      }
       if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); runCommand(e.shiftKey ? "redo" : "undo"); return; }
       if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); runCommand("find"); return; }
       if (mod && e.key === "0") { e.preventDefault(); scene.fit(); return; }
