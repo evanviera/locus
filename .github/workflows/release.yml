@@ -14,6 +14,14 @@ on:
         description: "Version to release, without the leading v"
         required: true
         type: string
+      mac_runner:
+        description: "Where to build macOS: studio (the Mac Studio runner) or github (GitHub's hosted Macs)"
+        required: false
+        default: studio
+        type: choice
+        options:
+          - studio
+          - github
 
 permissions:
   contents: write
@@ -21,7 +29,12 @@ permissions:
 jobs:
   release:
     name: Build ${{ matrix.platform.name }} release
-    runs-on: ${{ matrix.platform.runner }}
+    # The macOS build runs on Evan's Mac Studio (a self-hosted runner labelled
+    # forme-mac) because GitHub's hosted Macs are often unavailable. Choose
+    # mac_runner: github to use them instead. The Studio runner refuses any job
+    # that isn't this workflow, started by Evan, on main or a v* tag (see
+    # forme-website/docs/release-standard.md), so pull requests never reach it.
+    runs-on: ${{ fromJSON(matrix.platform.runner) }}
 
     env:
       RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && format('v{0}', inputs.version) || github.ref_name }}
@@ -32,9 +45,9 @@ jobs:
       matrix:
         platform:
           - name: macOS
-            runner: macos-latest
+            runner: ${{ inputs.mac_runner == 'github' && '"macos-latest"' || '["self-hosted", "macOS", "ARM64", "forme-mac"]' }}
           - name: Windows
-            runner: windows-latest
+            runner: '"windows-latest"'
 
     steps:
       - name: Checkout
@@ -62,18 +75,26 @@ jobs:
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           KEYCHAIN_PASSWORD: ${{ secrets.KEYCHAIN_PASSWORD }}
+        # A throwaway keychain in the job's temp folder, added to the search
+        # list without becoming the default, so a self-hosted Mac's own
+        # keychains are left alone. The cleanup step below deletes it.
         run: |
-          echo "$APPLE_CERTIFICATE" | base64 --decode > certificate.p12
-          security create-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
-          security default-keychain -s build.keychain
-          security unlock-keychain -p "$KEYCHAIN_PASSWORD" build.keychain
-          security set-keychain-settings -t 3600 -u build.keychain
-          security import certificate.p12 -k build.keychain -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" build.keychain
-          CERT_ID=$(security find-identity -v -p codesigning build.keychain | awk -F'"' '/Developer ID Application/ { print $2; exit }')
+          KEYCHAIN="$RUNNER_TEMP/forme-release-$GITHUB_RUN_ID.keychain-db"
+          echo "KEYCHAIN_PATH=$KEYCHAIN" >> "$GITHUB_ENV"
+          echo "$APPLE_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -t 3600 -u "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$KEYCHAIN" -P "$APPLE_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          rm -f "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          # The certificate's SHA-1, not its name: the name is ambiguous when a
+          # login keychain holds the same certificate.
+          CERT_ID=$(security find-identity -v -p codesigning "$KEYCHAIN" | awk '/Developer ID Application/ { print $2; exit }')
           if [ -z "$CERT_ID" ]; then
             echo "Developer ID Application identity not found in imported certificate."
-            security find-identity -v -p codesigning build.keychain
+            security find-identity -v -p codesigning "$KEYCHAIN"
             exit 1
           fi
           echo "APPLE_SIGNING_IDENTITY=$CERT_ID" >> "$GITHUB_ENV"
@@ -99,6 +120,12 @@ jobs:
           releaseCommitish: ${{ github.sha }}
           prerelease: false
           uploadUpdaterJson: true
+
+      - name: Remove the signing keychain
+        if: always() && matrix.platform.name == 'macOS'
+        run: |
+          if [ -n "$KEYCHAIN_PATH" ]; then security delete-keychain "$KEYCHAIN_PATH" || true; fi
+          rm -f "$RUNNER_TEMP/certificate.p12"
 
   publish:
     name: Publish release
