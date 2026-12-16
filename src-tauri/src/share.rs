@@ -1,0 +1,140 @@
+//! Board links and Forme pairing.
+//!
+//! Every board folder gets a stable id in `.locus/id.json`, written once by
+//! whichever computer opens it first, so the id travels with the shared
+//! folder. A link names the id (and optionally a folder inside the board):
+//!
+//!   locus://board/<id>?folder=<path inside the board>
+//!   https://forme.md/open/locus/board/<id>?folder=…   (opens the app)
+//!
+//! Locus keeps a card in the Forme pairing folder (`<data dir>/Forme/apps/
+//! locus.json`, see docs/forme-pairing.md) listing the boards on this
+//! computer. Links are resolved against it, and Atrium reads it to preview
+//! board links.
+
+use crate::layout_store::write_atomic;
+use crate::scan::BOARD_DIR;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub const PAIRING_FORMAT: u32 = 1;
+const MAX_BOARDS: usize = 40;
+const MAX_CARD: u64 = 1024 * 1024;
+
+pub fn is_board_id(id: &str) -> bool {
+    id.len() >= 8 && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+#[derive(Serialize, Deserialize)]
+struct IdFile {
+    id: String,
+}
+
+fn id_file(root: &Path) -> PathBuf {
+    root.join(BOARD_DIR).join("id.json")
+}
+
+/// The board's id, if it has one.
+pub fn read_board_id(root: &Path) -> Option<String> {
+    let text = fs::read_to_string(id_file(root)).ok()?;
+    let f: IdFile = serde_json::from_str(&text).ok()?;
+    is_board_id(&f.id).then_some(f.id)
+}
+
+/// The board's id, made the first time any computer opens the board.
+pub fn board_id(root: &Path) -> Result<String, String> {
+    if let Some(id) = read_board_id(root) {
+        return Ok(id);
+    }
+    let seed = format!("{:?}{}{}", std::time::SystemTime::now(), std::process::id(), root.display());
+    let id = format!("board_{:016x}", xxhash_rust::xxh3::xxh3_64(seed.as_bytes()));
+    let text = serde_json::to_string_pretty(&IdFile { id: id.clone() }).map_err(|e| e.to_string())?;
+    write_atomic(&id_file(root), format!("{text}\n").as_bytes()).map_err(|e| e.to_string())?;
+    Ok(id)
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct BoardEntry {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Card {
+    app: String,
+    format: u32,
+    boards: Vec<BoardEntry>,
+}
+
+fn card_file(forme: &Path) -> PathBuf {
+    forme.join("apps").join("locus.json")
+}
+
+/// The boards Locus has opened on this computer, most recent first.
+pub fn known_boards(forme: &Path) -> Vec<BoardEntry> {
+    let path = card_file(forme);
+    if fs::metadata(&path).map(|m| m.len() > MAX_CARD).unwrap_or(true) {
+        return Vec::new();
+    }
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|t| serde_json::from_str::<Card>(&t).ok())
+        .filter(|c| c.app == "locus")
+        .map(|c| c.boards)
+        .unwrap_or_default()
+}
+
+/// Put a board at the top of the card; boards whose folder is gone drop off.
+pub fn remember_board(forme: &Path, entry: BoardEntry) -> Result<(), String> {
+    let mut boards = vec![entry.clone()];
+    for b in known_boards(forme) {
+        if b.path != entry.path && b.id != entry.id && Path::new(&b.path).is_dir() && boards.len() < MAX_BOARDS {
+            boards.push(b);
+        }
+    }
+    let card = Card { app: "locus".into(), format: PAIRING_FORMAT, boards };
+    let text = serde_json::to_string_pretty(&card).map_err(|e| e.to_string())?;
+    let file = card_file(forme);
+    let dir = file.parent().unwrap();
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let tmp = dir.join(".locus.json.tmp");
+    fs::write(&tmp, format!("{text}\n")).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, file).map_err(|e| e.to_string())
+}
+
+/// The folder on this computer for a board id, checked against the board's own id file.
+pub fn find_board(forme: &Path, id: &str) -> Option<String> {
+    known_boards(forme)
+        .into_iter()
+        .find(|b| b.id == id && read_board_id(Path::new(&b.path)).as_deref() == Some(id))
+        .map(|b| b.path)
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Link {
+    pub id: String,
+    /// A folder inside the board ("" = the board itself).
+    pub folder: String,
+}
+
+/// `locus://board/<id>?folder=<path>`; the folder must stay inside the board.
+pub fn parse_link(url: &str) -> Option<Link> {
+    let rest = url.strip_prefix("locus://board/")?;
+    let (id, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let id = id.trim_end_matches('/');
+    if !is_board_id(id) {
+        return None;
+    }
+    let folder = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("folder="))
+        .map(|v| crate::percent_decode(&v.replace('+', " ")))
+        .unwrap_or_default();
+    let folder = folder.trim_matches('/').to_string();
+    if folder.split('/').any(|p| p == ".." || p == "." || p == BOARD_DIR) || folder.contains('\\') || folder.contains('\0') {
+        return None;
+    }
+    Some(Link { id: id.to_string(), folder })
+}

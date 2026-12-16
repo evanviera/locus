@@ -2,7 +2,9 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "Default permissions for every Locus window.",
-  "windows": ["main", "board-*"],
+  "windows": ["main",
+    "board-*"
+  ],
   "permissions": [
     "core:default",
     "core:window:allow-set-always-on-top",
@@ -12,6 +14,7 @@
     "core:window:allow-start-dragging",
     "core:window:allow-set-shadow",
     "updater:default",
-    "drag:default"
+    "drag:default",
+    "deep-link:default"
   ]
 }

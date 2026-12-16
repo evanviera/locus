@@ -44,7 +44,11 @@ export class Session {
   /** Ask the person before anything changes on disk. Resolves to null on cancel. */
   ask: (q: { title: string; body?: string; confirm: string; input?: string; select?: number }) => Promise<string | null> = async () => "yes";
 
+  /** The board's stable id, for links ("" if it has none). */
+  readonly boardId: string;
+
   constructor(readonly backend: Backend, readonly root: string, payload: BoardPayload) {
+    this.boardId = payload.boardId ?? "";
     this.own = payload.own;
     this.clock = Math.max(payload.layout.clock, payload.own.clock);
     this.people = payload.layout.people;

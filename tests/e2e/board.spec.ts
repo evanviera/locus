@@ -332,6 +332,21 @@ test("right-click on empty canvas and on a folder offer their own menus", async 
   await expect(item(page, "Select everything in it")).toBeVisible();
 });
 
+test("Copy link on a folder and on the board copies a board link", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await open(page);
+  const label = page.locator(".group-label:not([hidden])", { hasText: /^Mood/ });
+  const box = (await label.boundingBox())!;
+  await rightClick(page, { x: box.x + 10, y: box.y + 8 });
+  await item(page, "Copy link").click();
+  await expect(page.getByText(/Link copied/)).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("https://forme.md/open/locus/board/board_0123456789abcdef?folder=Mood");
+  const host = (await page.getByTestId("canvas").boundingBox())!;
+  await rightClick(page, { x: host.x + 6, y: host.y + host.height - 6 });
+  await item(page, "Copy board link").click();
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("https://forme.md/open/locus/board/board_0123456789abcdef");
+});
+
 test("Bring to front and Send to back change the stacking order", async ({ page }) => {
   await open(page);
   const path = "Mood/mood_008.jpg";

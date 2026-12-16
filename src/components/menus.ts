@@ -24,6 +24,10 @@ export interface MenuActions {
   reveal(path: string): void;
   copyImage(it: ItemNode): void;
   copyText(text: string, what: string): void;
+  /** Copy a link to the board, or to a folder on it ("" = the board). */
+  copyLink(folder: string): void;
+  /** False until the board has an id (its .locus folder couldn't be written). */
+  canLink: boolean;
   fitItems(items: ItemNode[]): void;
   fitGroup(g: GroupNode): void;
   fitBoard(): void;
@@ -225,6 +229,7 @@ export function groupMenu(a: MenuActions, g: GroupNode): MenuEntry[] {
     "-",
     { label: finder(a.isMac), run: () => a.reveal(g.path) },
     { label: "Copy path", run: () => a.copyText(a.fullPath(g.path), "Path") },
+    { label: "Copy link", disabled: !a.canLink, run: () => a.copyLink(g.path) },
     { label: "Rename folder…", disabled: !g.path, run: () => a.renameFolder(g) },
     ...(g.parent ? [{ label: `Move out of “${g.parent.name}”`, run: () => a.moveFolder(g, g.parent!.path.includes("/") ? g.parent!.path.slice(0, g.parent!.path.lastIndexOf("/")) : "") }] : []),
     { label: "Move folder to", disabled: !g.path, submenu: g.path ? folderTargets(a, g) : [] },
@@ -258,6 +263,7 @@ export function canvasMenu(a: MenuActions, at?: { x: number; y: number }): MenuE
     { label: "New folder…", run: () => a.newFolder({ path: "", name: a.board.rootName }) },
     { label: "Import PureRef board…", run: () => a.importPureRef("") },
     { label: "Show board folder", run: () => a.reveal("") },
+    { label: "Copy board link", disabled: !a.canLink, run: () => a.copyLink("") },
     { label: "Rescan folder", hint: `${MOD(a.isMac)}R`, run: a.rescan },
     "-",
     { label: "Export board as PNG…", disabled: !all.length, run: () => a.exportPng("board") },
