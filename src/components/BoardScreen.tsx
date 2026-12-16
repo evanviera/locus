@@ -13,6 +13,7 @@ import { Viewer } from "./Viewer.js";
 import { ContextMenu, type MenuEntry } from "./ContextMenu.js";
 import { type MenuActions, bringToFront, canvasMenu, groupMenu, itemMenu, sendToBack } from "./menus.js";
 import { copyImage, copyText } from "../lib/clipboard.js";
+import { boardLink } from "../lib/share.js";
 import { CloudStatus } from "./CloudStatus.js";
 import { ConfirmDialog, type ConfirmRequest } from "./ConfirmDialog.js";
 import { ArrangePanel } from "./ArrangePanel.js";
@@ -28,9 +29,17 @@ import { videoFrame } from "../lib/poster.js";
 import { useDrawing } from "./useDrawing.js";
 import { DrawBar } from "./DrawBar.js";
 
+/** Show a folder (or the whole board) because a link asked to. */
+export interface FocusRequest {
+  seq: number;
+  folder: string;
+  error?: string | null;
+}
+
 interface Props {
   backend: Backend;
   session: Session;
+  focus?: FocusRequest | null;
   theme: Theme;
   onTheme(t: Theme): void;
   onClose(): void;
@@ -39,7 +48,7 @@ interface Props {
 const isMac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 const MOD = isMac ? "⌘" : "Ctrl+";
 
-export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props) {
+export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
@@ -148,6 +157,26 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session]);
 
+  // A board link asked for a folder: frame it (after the first frame has
+  // settled the camera). A folder that's gone falls back to the whole board.
+  useEffect(() => {
+    if (!focus) return;
+    if (focus.error) {
+      setNotice({ text: focus.error });
+      return;
+    }
+    const t = window.setTimeout(() => {
+      const scene = sceneRef.current;
+      if (!scene) return;
+      const g = focus.folder ? session.board.groups.get(focus.folder) : undefined;
+      if (g) scene.fitGroup(g);
+      else scene.fit();
+      if (focus.folder && !g) setNotice({ text: `“${focus.folder}” isn't on this board any more.` });
+    }, 60);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focus?.seq, session]);
+
   // The theme attribute is set by App's effect, which runs after this one, so
   // read the new colors on the next frame.
   useEffect(() => {
@@ -226,6 +255,12 @@ export function BoardScreen({ backend, session, theme, onTheme, onClose }: Props
         void copyImage(backend, it).then(
           () => setNotice({ text: `Copied ${it.img.name}.` }),
           (e) => setNotice({ text: `Couldn't copy the image. ${String(e)}` })
+        ),
+      canLink: !!session.boardId,
+      copyLink: (folder) =>
+        void copyText(boardLink(session.boardId, folder)).then(
+          () => setNotice({ text: "Link copied. It opens this board for anyone who has it on their computer." }),
+          () => setNotice({ text: "Couldn't copy the link." })
         ),
       copyText: (text, what) =>
         void copyText(text).then(

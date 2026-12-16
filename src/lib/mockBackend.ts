@@ -189,6 +189,7 @@ export function mockBackend(): Backend {
       people: 1
     };
     return {
+      boardId: "board_0123456789abcdef",
       scan: { root: "/Volumes/Studio/Pre-production", folders, images, elapsedMs: 3 },
       layout,
       own: structuredClone(own),
@@ -374,6 +375,7 @@ export function mockBackend(): Backend {
       const blob = await paint(full, tier === "256" ? 256 : tier === "1024" ? 1024 : 2048);
       return { blob, size: [full.width, full.height] as [number, number] };
     },
+    takeLink: async () => null,
     on(event, handler) {
       const set = listeners.get(event) ?? new Set();
       set.add(handler);

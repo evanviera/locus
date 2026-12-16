@@ -450,3 +450,28 @@ fn move_folder_moves_a_subtree_and_refuses_bad_targets() {
     assert!(fsops::move_folder(dir.path(), "chars/heroes", "props").is_err());
     assert!(fsops::move_folder(dir.path(), "../x", "props").is_err());
 }
+
+#[test]
+fn board_ids_and_links() {
+    use crate::share::*;
+    let board = tempfile::tempdir().unwrap();
+    let forme = tempfile::tempdir().unwrap();
+    let id = board_id(board.path()).unwrap();
+    assert!(id.starts_with("board_") && is_board_id(&id));
+    assert_eq!(board_id(board.path()).unwrap(), id, "made once, then kept");
+    assert!(find_board(forme.path(), &id).is_none(), "unknown until Locus opens it here");
+    let path = board.path().to_string_lossy().into_owned();
+    remember_board(forme.path(), BoardEntry { id: id.clone(), name: "Refs".into(), path: path.clone() }).unwrap();
+    remember_board(forme.path(), BoardEntry { id: "board_gone0000".into(), name: "Gone".into(), path: "/nowhere/at/all".into() }).unwrap();
+    remember_board(forme.path(), BoardEntry { id: id.clone(), name: "Refs".into(), path: path.clone() }).unwrap();
+    let known = known_boards(forme.path());
+    assert_eq!(known.len(), 1, "boards whose folder is gone drop off, no duplicates");
+    assert_eq!(find_board(forme.path(), &id).as_deref(), Some(path.as_str()));
+
+    assert_eq!(parse_link(&format!("locus://board/{id}")), Some(Link { id: id.clone(), folder: String::new() }));
+    assert_eq!(parse_link(&format!("locus://board/{id}?folder=Ref%20A/Sub")).unwrap().folder, "Ref A/Sub");
+    assert!(parse_link(&format!("locus://board/{id}?folder=../x")).is_none());
+    assert!(parse_link(&format!("locus://board/{id}?folder=.locus")).is_none());
+    assert!(parse_link("locus://board/no").is_none());
+    assert!(parse_link("https://example.com").is_none());
+}

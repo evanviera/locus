@@ -44,6 +44,11 @@
         "https://forme.md/update/locus/{{target}}/{{arch}}/{{current_version}}",
         "https://github.com/evanviera/locus/releases/latest/download/latest.json"
       ]
+    },
+    "deep-link": {
+      "desktop": {
+        "schemes": ["locus"]
+      }
     }
   }
 }

@@ -2,6 +2,15 @@ import type { BoardPayload, LayoutDoc, LoadedThumb, Tier } from "./types";
 import { mockBackend } from "./lib/mockBackend.js";
 import type { PurPlan } from "./lib/pureref";
 
+/** Where a `locus://board/<id>` link points, for the window that shows it.
+ *  `root` is null when this window already shows that board. */
+export interface LinkTarget {
+  seq: number;
+  root: string | null;
+  folder: string;
+  error: string | null;
+}
+
 /** Everything the UI needs from the native side. The browser build (used by
  *  `npm run dev:vite` and the e2e tests) swaps in a generated mock board. */
 export interface Backend {
@@ -42,7 +51,10 @@ export interface Backend {
   dragOut(paths: string[], icon: string): Promise<boolean>;
   /** Open another window (on a board folder, or the start screen). */
   newWindow(root?: string): Promise<void>;
-  on(event: "files-changed" | "layout-changed" | "menu", handler: (payload: string) => void): () => void;
+  /** The board link that launched the app, if this window should show it. */
+  takeLink(): Promise<LinkTarget | null>;
+  /** "open-link" payloads are LinkTarget JSON. */
+  on(event: "files-changed" | "layout-changed" | "menu" | "open-link", handler: (payload: string) => void): () => void;
 }
 
 const isTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
@@ -83,6 +95,7 @@ async function tauriBackend(): Promise<Backend> {
       return true;
     },
     newWindow: (root) => invoke("new_window", { root: root ?? null }),
+    takeLink: () => invoke("take_link"),
     async loadThumb(path, tier) {
       const res = await fetch(url(path, tier));
       if (!res.ok) throw new Error(`thumb ${res.status}`);
@@ -90,10 +103,10 @@ async function tauriBackend(): Promise<Backend> {
       return { blob: await res.blob(), size: m ? [Number(m[1]), Number(m[2])] : undefined };
     },
     on(event, handler) {
-      const name = event === "menu" ? "menu" : `board:${event}`;
+      const name = event === "menu" || event === "open-link" ? event : `board:${event}`;
       let stop: (() => void) | null = null;
       let cancelled = false;
-      void listen<string>(name, (e) => handler(String(e.payload ?? ""))).then((un) => {
+      void listen<unknown>(name, (e) => handler(typeof e.payload === "string" ? e.payload : JSON.stringify(e.payload ?? ""))).then((un) => {
         if (cancelled) un();
         else stop = un;
       });

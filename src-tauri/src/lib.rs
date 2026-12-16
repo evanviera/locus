@@ -11,6 +11,7 @@ mod pureref;
 mod pureref_draw;
 mod pureref_import;
 mod scan;
+mod share;
 mod thumbs;
 mod watch;
 
@@ -39,11 +40,27 @@ struct AppState {
     /// Reads of online-only files wait on a download, so they get their own
     /// few threads and never hold up local thumbnails.
     cloud: rayon::ThreadPool,
+    /// The Forme pairing folder (`<data dir>/Forme`), where Locus's card lists its boards.
+    forme: Option<PathBuf>,
+    /// A board link that arrived before a window could take it (app launched by the link).
+    pending_link: Mutex<Option<LinkTarget>>,
+}
+
+/// Where a board link points, sent to the window that should show it.
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct LinkTarget {
+    seq: u32,
+    root: Option<String>,
+    folder: String,
+    error: Option<String>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BoardPayload {
+    /// The board's stable id (`.locus/id.json`), for links. Empty if it couldn't be written.
+    board_id: String,
     scan: ScanResult,
     layout: MergedLayout,
     own: LayoutDoc,
@@ -91,7 +108,12 @@ fn load_board(state: &AppState, root: &Path) -> BoardPayload {
     let scan = scan::scan(root, &state.dims);
     let layout = layout_store::load(root, &scan.images);
     let own = layout_store::trim_own(root, layout_store::read_own(root, &state.device));
-    BoardPayload { scan, layout, own, device: state.device.clone() }
+    let board_id = share::board_id(root).unwrap_or_default();
+    if let (Some(forme), false) = (&state.forme, board_id.is_empty()) {
+        let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let _ = share::remember_board(forme, share::BoardEntry { id: board_id.clone(), name, path: root.to_string_lossy().into_owned() });
+    }
+    BoardPayload { board_id, scan, layout, own, device: state.device.clone() }
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
@@ -294,9 +316,18 @@ async fn save_export(request: tauri::ipc::Request<'_>) -> Result<Option<String>,
 /// Open another window, on a board folder or the start screen.
 #[tauri::command]
 fn new_window(app: AppHandle, state: State<AppState>, root: Option<String>) -> Result<(), String> {
+    open_window(&app, &state, root, None)
+}
+
+fn open_window(app: &AppHandle, state: &AppState, root: Option<String>, folder: Option<&str>) -> Result<(), String> {
     let n = state.windows.fetch_add(1, Ordering::Relaxed) + 1;
-    let query = root.map(|r| format!("?open={}", percent_encode(&r))).unwrap_or_default();
-    tauri::WebviewWindowBuilder::new(&app, format!("board-{n}"), tauri::WebviewUrl::App(format!("index.html{query}").into()))
+    let mut query = root.map(|r| format!("?open={}", percent_encode(&r))).unwrap_or_default();
+    if let (Some(f), false) = (folder, query.is_empty()) {
+        if !f.is_empty() {
+            query.push_str(&format!("&folder={}", percent_encode(f)));
+        }
+    }
+    tauri::WebviewWindowBuilder::new(app, format!("board-{n}"), tauri::WebviewUrl::App(format!("index.html{query}").into()))
         .title("Locus")
         .inner_size(1280.0, 820.0)
         .min_inner_size(900.0, 600.0)
@@ -304,6 +335,48 @@ fn new_window(app: AppHandle, state: State<AppState>, root: Option<String>) -> R
         .build()
         .map(|_| ())
         .map_err(|e| e.to_string())
+}
+
+/// A `locus://board/<id>` link: show that board (and folder) in the window
+/// already showing it, else the empty start window, else a new window.
+fn handle_link(app: &AppHandle, url: &str) {
+    static SEQ: AtomicU32 = AtomicU32::new(0);
+    let state = app.state::<AppState>();
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    let link = share::parse_link(url);
+    let root = link.as_ref().and_then(|l| state.forme.as_deref().and_then(|f| share::find_board(f, &l.id)));
+    let folder = link.as_ref().map(|l| l.folder.clone()).unwrap_or_default();
+    let error = match (&link, &root) {
+        (None, _) => Some("That isn't a complete Locus link.".to_string()),
+        (Some(_), None) => Some("That board isn't on this computer yet. Open its folder once, and its links will work.".to_string()),
+        _ => None,
+    };
+    let roots = state.roots.lock().unwrap().clone();
+    let windows = app.webview_windows();
+    let showing = root.as_ref().and_then(|r| roots.iter().find(|(_, p)| p.to_string_lossy() == r.as_str()).map(|(l, _)| l.clone()));
+    let empty = windows.keys().find(|l| !roots.contains_key(l.as_str())).cloned();
+    let target = showing.clone().or(empty.clone()).or_else(|| windows.keys().next().cloned());
+    if let (Some(r), None, None) = (&root, &showing, &empty) {
+        // Every window shows another board: give this one its own window.
+        let _ = open_window(app, &state, Some(r.clone()), Some(&folder));
+        return;
+    }
+    let payload = LinkTarget { seq, root: if showing.is_some() { None } else { root }, folder, error };
+    match target.and_then(|l| app.get_webview_window(&l)) {
+        Some(w) => {
+            let _ = w.unminimize();
+            let _ = w.set_focus();
+            *state.pending_link.lock().unwrap() = Some(payload.clone());
+            let _ = app.emit_to(w.label(), "open-link", payload);
+        }
+        None => *state.pending_link.lock().unwrap() = Some(payload),
+    }
+}
+
+/// The board link that opened the app, for the first window to show it.
+#[tauri::command]
+fn take_link(state: State<AppState>) -> Option<LinkTarget> {
+    state.pending_link.lock().unwrap().take()
 }
 
 fn percent_encode(s: &str) -> String {
@@ -393,7 +466,19 @@ fn serve_thumb(state: &AppState, tier: thumbs::Tier, root: &Path, path: &Path) -
 pub fn run() {
     // Belt and braces: a panic in any thumbnail job must never take the app down.
     let _ = rayon::ThreadPoolBuilder::new().panic_handler(|_| {}).build_global();
-    tauri::Builder::default()
+    let mut builder = tauri::Builder::default();
+    // First, so a `locus://` link opened while Locus runs goes to this copy
+    // (Windows and Linux hand it to a second process as an argument).
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            for arg in argv.iter().skip(1).filter(|a| a.starts_with("locus://")) {
+                handle_link(app, arg);
+            }
+        }));
+    }
+    builder
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_drag::init())
         .setup(|app| {
@@ -412,7 +497,25 @@ pub fn run() {
                     .panic_handler(|_| {})
                     .build()
                     .expect("cloud thread pool"),
+                forme: app.path().data_dir().ok().map(|d| d.join("Forme")),
+                pending_link: Mutex::new(None),
             });
+            // macOS hands links to the running app as Apple events.
+            #[cfg(desktop)]
+            {
+                use tauri_plugin_deep_link::DeepLinkExt;
+                let handle = app.handle().clone();
+                app.deep_link().on_open_url(move |event| {
+                    for url in event.urls() {
+                        handle_link(&handle, url.as_str());
+                    }
+                });
+                if let Ok(Some(urls)) = app.deep_link().get_current() {
+                    for url in urls {
+                        handle_link(app.handle(), url.as_str());
+                    }
+                }
+            }
             Ok(())
         })
         .menu(menu::build)
@@ -469,7 +572,8 @@ pub fn run() {
             open_file,
             restart_app,
             save_export,
-            new_window
+            new_window,
+            take_link
         ])
         .run(tauri::generate_context!())
         .expect("error while running Locus");

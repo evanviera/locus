@@ -69,7 +69,7 @@ Three separations underpin most of the roadmap. They come before the features th
 - **Virtual collections:** curated boards from images across folders, without copying; one image in several collections.
 - **Local semantic search:** "snow-covered rooftops", "warm interior lighting", regardless of file names.
 - **Film and animation references:** MP4/MOV playback, frame extraction, looping, contact sheets, side-by-side.
-- **Forme integrations:** link references to Limn cards, send images to Snapback for feedback.
+- **Forme integrations:** board links (Copy link on the board or a folder; `locus://board/<id>`, previews in Atrium) are in. Still to do: link references to Limn cards, send images to Snapback for feedback.
 
 ## Deprioritized
 
@@ -116,6 +116,7 @@ Built Dec 5 2026 (PR on branch `claude/project-thread-yqqkzu`), not released yet
 - [ ] Duplicate and similar-image detection
 - [ ] Recently added and modified image filters
 - [ ] Film contact sheets
+- [x] Board links (Copy link, `locus://board/<id>`, Atrium previews)
 - [ ] Limn and Snapback integrations
 
 ### Outside the milestones
