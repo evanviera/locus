@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { justify, shelf, skyline } from "../../src/lib/pack";
-import { buildBoard, freeze, groupRec, layoutBoard, itemRec, pinAll, tidy, type Board } from "../../src/lib/board";
+import { LABEL, buildBoard, freeze, groupRec, layoutBoard, itemRec, pinAll, tidy, type Board } from "../../src/lib/board";
 import { descendants, isAncestor } from "../../src/lib/tree";
 import type { GroupNode } from "../../src/lib/board";
 import type { MergedLayout, ScanResult } from "../../src/types";
@@ -256,7 +256,7 @@ describe("arrangeBoard", () => {
         expect(g.hasRec).toBe(true);
         // Images sit `pad` inside the frame, below the name strip.
         const top = Math.min(...g.items.map((it) => it.minY));
-        expect(top - (g.wy + 30)).toBeCloseTo(30, 5);
+        expect(top - (g.wy + LABEL)).toBeCloseTo(30, 5);
       }
     }
   });

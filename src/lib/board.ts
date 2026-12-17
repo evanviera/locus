@@ -16,8 +16,10 @@ import { cropRatio, validCrop } from "./crop.js";
 // that reflow as image shapes arrive. Touching anything inside makes it
 // "free" (every image keeps the spot it was given), and Tidy goes back.
 
-/** The folder name sits in this strip above the group's frame. */
-export const LABEL = 30;
+/** The folder name sits in this strip above the group's frame. Tall enough
+ *  that names fit in it at working zoom; further out they shrink with the
+ *  board (overlay.ts), so they never cover pictures. */
+export const LABEL = 60;
 /** Defaults for a group's padding (frame to images) and gap between images. */
 export const PAD = 16;
 export const GAP = 10;

@@ -479,10 +479,43 @@ test("folder names sit above their frame", async ({ page }) => {
     // The frame starts below the name strip; its first image below the padding.
     const host = document.querySelector("[data-testid=canvas]")!.getBoundingClientRect();
     const first = Math.min(...[...session.board.items.values()].filter((it) => it.group.path === "Mood").map((it) => it.wy));
-    return { frame: host.top + (g.wy + 30 - scene.cam.y) * scene.cam.zoom, image: host.top + (first - scene.cam.y) * scene.cam.zoom };
+    return { frame: host.top + (g.wy + 60 - scene.cam.y) * scene.cam.zoom, image: host.top + (first - scene.cam.y) * scene.cam.zoom };
   });
   expect(label.y + label.height).toBeLessThanOrEqual(top.frame + 1);
   expect(label.y + label.height).toBeLessThan(top.image);
+});
+
+test("zoomed out, folder names shrink with the board and never cover pictures", async ({ page }) => {
+  await open(page);
+  for (const zoom of [0.3, 0.2]) {
+    await page.evaluate((z) => {
+      const { scene, session } = (window as unknown as { __locus: Hook & { scene: { invalidate(): void } } }).__locus;
+      const g = session.board.groups.get("Characters")!;
+      scene.cam.zoom = z;
+      scene.cam.x = g.wx - 30 / z;
+      scene.cam.y = g.wy - 30 / z;
+      scene.invalidate();
+    }, zoom);
+    await page.waitForTimeout(300);
+    const clash = await page.evaluate(() => {
+      const { scene, session } = (window as unknown as { __locus: Hook }).__locus;
+      const host = document.querySelector("[data-testid=canvas]")!.getBoundingClientRect();
+      const pics = [...session.board.items.values()].map((it) => ({
+        x0: host.left + (it.wx - scene.cam.x) * scene.cam.zoom, y0: host.top + (it.wy - scene.cam.y) * scene.cam.zoom,
+        x1: host.left + (it.wx + it.ww - scene.cam.x) * scene.cam.zoom, y1: host.top + (it.wy + it.wh - scene.cam.y) * scene.cam.zoom
+      }));
+      const out: string[] = [];
+      for (const el of document.querySelectorAll<HTMLElement>(".group-label:not([hidden])")) {
+        const r = el.getBoundingClientRect();
+        if (pics.some((p) => r.left < p.x1 && p.x0 < r.right && r.top < p.y1 - 0.5 && p.y0 + 0.5 < r.bottom)) out.push(el.dataset.group!);
+      }
+      return out;
+    });
+    expect(clash).toEqual([]);
+  }
+  // Close enough, subfolder names are back at full size.
+  await page.getByRole("navigation", { name: "Folders" }).getByRole("button", { name: /^Boy/ }).click();
+  await expect(page.locator('.group-label[data-group="Characters/Heroes/Boy"]')).toBeVisible();
 });
 
 test("Arrange board previews live, applies as one undo step, and Cancel puts things back", async ({ page }) => {
@@ -581,6 +614,8 @@ const hasItem = (page: Page, p: string) => page.evaluate((x) => (window as unkno
 
 test("Move out of “parent” moves a subfolder up a level on disk, and Undo puts it back", async ({ page }) => {
   await open(page, 120);
+  // Subfolder names show once you're close enough to read them.
+  await page.getByRole("navigation", { name: "Folders" }).getByRole("button", { name: /^Characters\s*\d/ }).click();
   const label = page.locator('.group-label[data-group="Characters/Heroes"]');
   const box = (await label.boundingBox())!;
   await rightClick(page, { x: box.x + 10, y: box.y + 8 });
