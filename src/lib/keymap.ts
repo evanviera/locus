@@ -113,7 +113,8 @@ export const COMMANDS: CommandDef[] = [
   c("Window", "compact", "Compact reference mode", ["Mod+Shift+M"]),
   c("Window", "fit-window", "Fit the window to the selection", ["Mod+Shift+F"]),
   c("Window", "close-board", "Close board"),
-  c("Window", "shortcuts", "Keyboard shortcuts", ["?", "Mod+/"])
+  c("Window", "shortcuts", "Keyboard shortcuts", ["?", "Mod+/"]),
+  c("Window", "preferences", "Preferences…", ["Mod+,"], { typing: true })
 ];
 
 export const BY_ID = new Map(COMMANDS.map((d) => [d.id, d]));

@@ -63,6 +63,8 @@ test("File › Rename asks for the selected file's new name", async ({ page }) =
   await menu(page, "rename");
   const dialog = page.getByTestId("confirm");
   await expect(dialog).toContainText("Rename “mood_004.jpg”");
+  // The field takes focus (name selected, extension kept) a frame after it shows.
+  await expect(dialog.getByRole("textbox")).toBeFocused();
   await page.keyboard.type("calm");
   await page.keyboard.press("Enter");
   await expect.poll(() => node(page, "Mood/calm.jpg")).not.toBeNull();

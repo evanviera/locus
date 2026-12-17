@@ -3,6 +3,7 @@ import type { ItemNode } from "../lib/board";
 import { isFile, sourceOf, sourcesOf } from "../lib/board.js";
 import { type AlignEdge, type PushDir, alignItems, distribute, pushItems } from "../lib/arrange.js";
 import { FOLDER_STYLES, type FolderStyle } from "../lib/prefs.js";
+import { display } from "../lib/display.js";
 import { type MenuActions, bringToFront, resetSize, sendToBack } from "./menus.js";
 
 // The menu bar's commands that act on the selection (Image and Arrange
@@ -47,8 +48,8 @@ export function useMenuBar(d: Deps) {
     const t = (fn: (xs: ItemNode[]) => void) => need(1) && a.transform(fn);
     const zoom = (f: number) => scene.zoomAt(scene.renderer.width / 2, scene.renderer.height / 2, f);
     if (cmd in OPACITY) return need(1) && a.setOpacity(OPACITY[cmd], pics), true;
-    if (cmd in ALIGN) return need(2) && a.transform((xs) => alignItems(xs, ALIGN[cmd])), true;
-    if (cmd.startsWith("push-")) return need(1) && a.transform((xs) => pushItems(xs, cmd.slice(5) as PushDir)), true;
+    if (cmd in ALIGN) return need(2) && a.transformEach((xs) => alignItems(xs, ALIGN[cmd])), true;
+    if (cmd.startsWith("push-")) return need(1) && a.transformEach((xs) => pushItems(xs, cmd.slice(5) as PushDir)), true;
     switch (cmd) {
       case "rotate-right": t((xs) => xs.forEach((it) => (it.rot = turn(it.rot + 90)))); return true;
       case "rotate-left": t((xs) => xs.forEach((it) => (it.rot = turn(it.rot - 90)))); return true;
@@ -58,8 +59,8 @@ export function useMenuBar(d: Deps) {
       case "reset-size": t(resetSize); return true;
       case "bring-front": t((xs) => bringToFront(a.board, xs)); return true;
       case "send-back": t((xs) => sendToBack(a.board, xs)); return true;
-      case "distribute-x": if (need(3)) a.transform((xs) => distribute(xs, "x")); return true;
-      case "distribute-y": if (need(3)) a.transform((xs) => distribute(xs, "y")); return true;
+      case "distribute-x": if (need(3)) a.transformEach((xs) => distribute(xs, "x")); return true;
+      case "distribute-y": if (need(3)) a.transformEach((xs) => distribute(xs, "y")); return true;
       case "tidy-rows": if (need(2)) a.arrange(); return true;
       case "caption": if (need(1)) a.caption(one!); return true;
       case "view-full":
@@ -67,8 +68,8 @@ export function useMenuBar(d: Deps) {
         return true;
       case "open-default": if (need(1, "an image or file")) a.openFile(one!); return true;
       case "zoom-selection": items.length ? a.fitItems(items) : a.fitBoard(); return true;
-      case "zoom-in": zoom(1.25); return true;
-      case "zoom-out": zoom(0.8); return true;
+      case "zoom-in": zoom(1.25 ** display().zoomSpeed); return true;
+      case "zoom-out": zoom(0.8 ** display().zoomSpeed); return true;
       case "select-none": a.select([]); return true;
       case "select-folder": if (need(1, "an image in the folder")) a.select(one!.group.items); return true;
       case "reveal-selection": a.reveal(one ? sourceOf(a.board, one).path : ""); return true;

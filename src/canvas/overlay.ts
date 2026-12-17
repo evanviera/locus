@@ -1,4 +1,5 @@
 import { type Board, type GroupNode, type ItemNode, LABEL } from "../lib/board.js";
+import { display, nameHeight } from "../lib/display.js";
 import type { Camera } from "./renderer";
 import type { FolderStyle } from "../lib/prefs";
 import type { VGroupView } from "./scene";
@@ -78,14 +79,19 @@ export class Overlay {
     // Zoomed all the way out, top folders keep a small name in the gap
     // above their frame (there's room between top folders) so the board can
     // still be read; subfolder names come back as you zoom in.
-    const NAME_H = 22;
-    const fit = Math.min(1, (LABEL * zoom) / NAME_H);
+    const pref = display();
+    const top = nameHeight(pref.nameSize);
+    const sub = nameHeight(pref.subNameSize);
+    const fitFor = (h: number) => Math.min(1, (LABEL * zoom) / h);
     const seen = new Set<GroupNode>();
     for (const g of board.drawGroups) {
       if (g.hidden) continue;
       if (g.wx > vx1 || g.wy > vy1 || g.wx + g.w < vx0 || g.wy + g.h < vy0) continue;
-      if (fit < 0.5 && g.parent) continue;
-      const k = Math.max(fit, 0.6);
+      const NAME_H = g.parent ? sub : top;
+      const fit = fitFor(NAME_H);
+      // Far out: top folders only (or all, or none, as set in Preferences).
+      if (fit < 0.5 && (pref.farNames === "none" || (pref.farNames === "top" && g.parent))) continue;
+      const k = Math.max(fit, pref.minNameScale);
       const sw = g.w * zoom;
       // A folded folder keeps its name (and the button that opens it) longer.
       if (g.collapsed ? sw < 40 : sw < 60 * k || g.h * zoom < 30 * k) continue;
@@ -116,6 +122,7 @@ export class Overlay {
       label.classList.toggle("collapsed", !!g.collapsed);
       (label.lastChild as HTMLElement).setAttribute("aria-label", g.collapsed ? "Expand folder" : "Collapse folder");
       label.dataset.style = style;
+      label.classList.toggle("sub", !!g.parent);
       label.style.transform = k < 1 ? `translate(${x}px, ${y}px) scale(${k})` : `translate(${x}px, ${y}px)`;
       label.style.maxWidth = `${Math.max(0, Math.min(sw - inset * 2, room - inset) / k)}px`;
       label.classList.toggle("drop", g === dropTarget);
