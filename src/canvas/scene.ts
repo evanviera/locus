@@ -1,7 +1,7 @@
 import {
-  type Board, type GroupNode, type ItemNode, boardBounds, freeze, groupAt, headerAt, itemAt, layoutBoard,
-  matchesQuery
+  type Board, type GroupNode, type ItemNode, boardBounds, freeze, layoutBoard
 } from "../lib/board.js";
+import { type SearchView, boardChanged, buildSearchView, findMatches, realObject } from "./searchView.js";
 import type { Loader } from "./textures";
 import { TextureStore } from "./textures.js";
 import { drawBoard } from "./draw.js";
@@ -13,7 +13,8 @@ import { Overlay, selectionBounds } from "./overlay.js";
 import { cameraFor, ease, glide } from "./camera.js";
 import { type Camera, type RGBA, Renderer, parseColor } from "./renderer.js";
 import { CropTool } from "./cropTool.js";
-import { type Drag, onDown, onMove, onUp } from "./drag.js";
+import type { Drag } from "./drag";
+import { bindInput } from "./input.js";
 
 // The interactive canvas: camera, culling, level of detail, picking and
 // dragging. Everything is free-form: images and folder groups go anywhere,
@@ -67,6 +68,10 @@ export class Scene {
   selection = new Set<ItemNode>();
   query: string[] = [];
   private matches: ItemNode[] = [];
+  /** While searching: the results gathered in their own arrangement (a view only). */
+  search: SearchView | null = null;
+  /** The camera from before the search, put back when it ends. */
+  private beforeSearch: Camera | null = null;
   drag: Drag | null = null;
   dropTarget: GroupNode | null = null;
   /** Where a drop would move files or a folder once the pointer has rested
@@ -140,6 +145,8 @@ export class Scene {
       () => this.board,
       () => !!this.drag || !!this.anim || performance.now() - this.lastInput < 1500,
       (stored) => {
+        boardChanged();
+        if (this.search) this.refreshSearch(false);
         this.invalidate();
         if (stored.length) this.events.sizesLearned(stored);
       }
@@ -151,7 +158,7 @@ export class Scene {
     this.ro = new ResizeObserver(() => this.resize());
     this.ro.observe(host);
     this.resize();
-    this.bindInput();
+    bindInput(this, this.listeners.signal);
   }
 
   /** Stop or resume background downloads of online-only files. */
@@ -196,7 +203,8 @@ export class Scene {
       this.events.cropping(false);
     }
     this.overlayLayer.prune(board);
-    this.setQuery(this.query.join(" "));
+    boardChanged();
+    this.setQuery(this.query.join(" "), false);
     if (!keepCamera) this.fit(false);
     this.lastBackground = 0;
     this.invalidate();
@@ -245,16 +253,18 @@ export class Scene {
 
   fit(animate = true) {
     if (!this.board) return;
-    const b = boardBounds(this.board);
+    const b = boardBounds(this.view!);
     this.zoomedOn = null;
     this.goTo(this.cameraFor(b.x, b.y, b.w, b.h, 0.03), animate);
   }
 
   fitGroup(g: GroupNode) {
+    if (this.search) g = this.search.groupGhostOf.get(g) ?? g;
     this.goTo(this.cameraFor(g.wx, g.wy, g.w, g.h, 0.04));
   }
 
   fitItems(items: ItemNode[]) {
+    if (this.search) items = this.shown(items);
     if (!items.length) return this.fit();
     const b = selectionBounds(items);
     this.goTo(this.cameraFor(b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0, items.length === 1 ? 0.04 : 0.1));
@@ -289,14 +299,99 @@ export class Scene {
 
   // ---------- search ----------
 
-  setQuery(q: string) {
+  /** What is drawn and picked: the search results while searching, else the board. */
+  get view(): Board | null {
+    return this.search?.board ?? this.board;
+  }
+
+  get searching() {
+    return !!this.search;
+  }
+
+  /** The real object behind something picked on the canvas. */
+  real<T extends ItemNode | GroupNode>(x: T): T;
+  real<T extends ItemNode | GroupNode>(x: T | null): T | null;
+  real<T extends ItemNode | GroupNode>(x: T | null): T | null {
+    return x && this.search ? realObject(x) : x;
+  }
+
+  /** Where these real objects are drawn now (only those shown). */
+  shown(items: Iterable<ItemNode>): ItemNode[] {
+    if (!this.search) return [...items];
+    const out: ItemNode[] = [];
+    for (const it of items) {
+      const g = this.search.ghostOf.get(it);
+      if (g) out.push(g);
+    }
+    return out;
+  }
+
+  /** The search results (real objects), in the order shown. */
+  get found(): ItemNode[] {
+    return this.matches;
+  }
+
+  /** Search by name. Results are gathered together and everything else is
+   *  hidden; clearing the search puts the previous view back exactly. Only
+   *  the view changes: nothing is saved and nothing moves on disk. */
+  setQuery(q: string, refit = true) {
     this.query = q.toLowerCase().split(/\s+/).filter(Boolean);
-    this.matches = this.board && this.query.length ? this.board.drawItems.filter((it) => matchesQuery(it, this.query)) : [];
-    this.invalidate();
+    this.matchIndex = -1;
+    if (!this.board || !this.query.length) {
+      this.matches = [];
+      this.endSearch();
+      this.invalidate();
+      return 0;
+    }
+    if (!this.search) {
+      this.cancelDrag();
+      this.beforeSearch = this.zoomBack ?? { ...this.cam };
+      this.zoomedOn = null;
+      this.zoomBack = null;
+      this.host.classList.add("searching");
+    }
+    this.refreshSearch(refit);
     return this.matches.length;
   }
 
+  /** Rebuild the results' arrangement (after typing, or the board changed). */
+  private refreshSearch(refit: boolean) {
+    if (!this.board) return;
+    const view = buildSearchView(this.board, findMatches(this.board, this.query));
+    this.search = view;
+    this.matches = view.matches;
+    if (this.zoomedOn) this.zoomedOn = view.ghostOf.has(this.zoomedOn) ? this.zoomedOn : null;
+    this.overlayLayer.prune(view.board);
+    if (refit) {
+      this.zoomedOn = null;
+      this.zoomBack = null;
+      const b = boardBounds(view.board);
+      if (view.matches.length) this.goTo(this.cameraFor(b.x, b.y, b.w, b.h, 0.06), false);
+    }
+    this.invalidate();
+  }
+
+  /** Called when the scene ends a search by itself (the search box empties). */
+  onSearchEnd: () => void = () => {};
+
+  clearSearch() {
+    this.setQuery("");
+    this.onSearchEnd();
+  }
+
+  private endSearch() {
+    if (!this.search) return;
+    this.search = null;
+    this.host.classList.remove("searching");
+    if (this.board) this.overlayLayer.prune(this.board);
+    this.zoomedOn = null;
+    this.zoomBack = null;
+    if (this.beforeSearch) this.goTo(this.beforeSearch, false);
+    this.beforeSearch = null;
+  }
+
   private matchIndex = -1;
+
   nextMatch(step: number) {
     if (!this.matches.length) return null;
     this.matchIndex = (this.matchIndex + step + this.matches.length) % this.matches.length;
@@ -342,13 +437,16 @@ export class Scene {
       return;
     }
     const { cam } = this;
-    const { visible, center } = drawBoard(r, this.textures, this.colors, board, cam, this.query, this.hierarchy, this.dropTarget);
+    const search = this.search;
+    const view = search?.board ?? board;
+    // Search results are drawn from their own arrangement, at full strength.
+    const { visible, center } = drawBoard(r, this.textures, this.colors, view, cam, search ? [] : this.query, this.hierarchy, search ? null : this.dropTarget);
 
     // Background fill: re-rank the rest of the board by distance every so often.
     const now = performance.now();
     if (now - this.lastBackground > 700) {
       this.lastBackground = now;
-      const order = board.drawItems
+      const order = view.drawItems
         .filter((it) => it.kind === "image" && !it.inst && !this.textures.atlas.has(it.path))
         .map((it) => ({ p: it.path, d: Math.hypot(it.wx - center.x, it.wy - center.y) }))
         .sort((a, b) => a.d - b.d)
@@ -362,11 +460,16 @@ export class Scene {
     }
 
     const cropping = this.cropTool.active;
-    this.overlayLayer.draw(board, cam, { w: r.width, h: r.height }, cropping ? new Set() : this.selection, this.hierarchy, this.dropTarget, {
-      locked: this.canvasLocked, guides: this.guides, vgroups: this.vgroups, hint: this.dropHint
+    const selection = cropping ? new Set<ItemNode>() : search ? new Set(this.shown(this.selection)) : this.selection;
+    this.overlayLayer.draw(view, cam, { w: r.width, h: r.height }, selection, this.hierarchy, search ? null : this.dropTarget, {
+      locked: this.canvasLocked || !!search, guides: this.guides, vgroups: search ? [] : this.vgroups, hint: this.dropHint
     });
-    this.afterDraw(cam, { w: r.width, h: r.height });
-    for (const f of this.followers) f(cam, { w: r.width, h: r.height });
+    // Notes, drawings and playing videos belong to the board's own layout:
+    // hidden while searching (see .searching in canvas.css).
+    if (!search) {
+      this.afterDraw(cam, { w: r.width, h: r.height });
+      for (const f of this.followers) f(cam, { w: r.width, h: r.height });
+    }
     if (cropping) this.cropTool.draw(cam);
     // The drawing buffer can only be read now, before the browser shows it.
     if (this.picking && this.pointer) {
@@ -384,43 +487,6 @@ export class Scene {
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   }
 
-  private bindInput() {
-    const host = this.host;
-    const signal = this.listeners.signal;
-    host.addEventListener("wheel", (e) => { this.lastInput = performance.now(); this.onWheel(e); }, { passive: false, signal });
-    // Controls floating over the canvas (download status, file links) handle their own clicks.
-    const onControl = (e: Event) => !!(e.target as HTMLElement | null)?.closest?.("[data-canvas-control]");
-    host.addEventListener("pointerdown", (e) => !onControl(e) && onDown(this, e), { signal });
-    host.addEventListener("pointermove", (e) => { if (this.drag) this.lastInput = performance.now(); onMove(this, e); }, { signal });
-    host.addEventListener("pointerup", (e) => onUp(this, e), { signal });
-    host.addEventListener("pointercancel", () => this.cancelDrag(), { signal });
-    host.addEventListener("pointerleave", () => {
-      if (!this.picking) return;
-      this.pointer = null;
-      this.lastColor = null;
-      this.events.colorAt(null, { x: 0, y: 0 });
-    }, { signal });
-    host.addEventListener("dblclick", (e) => !onControl(e) && this.onDouble(e), { signal });
-    host.addEventListener("click", (e) => {
-      const fold = (e.target as HTMLElement | null)?.closest?.("[data-collapse]") as HTMLElement | null;
-      if (fold) return this.events.toggleCollapse(fold.dataset.collapse ?? "");
-      const open = (e.target as HTMLElement | null)?.closest?.("[data-open]") as HTMLElement | null;
-      const it = open && this.board?.items.get(open.dataset.open ?? "");
-      if (it) this.events.openFile(it);
-    }, { signal });
-    host.addEventListener("contextmenu", (e) => {
-      e.preventDefault();
-      if (!this.board) return;
-      const p = this.local(e);
-      const w = this.toWorld(p.x, p.y);
-      // A folder name floats over images when zoomed out; it wins, as it does for dragging.
-      const labelled = this.labelGroup(e.target);
-      const it = labelled ? null : itemAt(this.board, w.x, w.y);
-      if (it && !this.selection.has(it)) this.select([it]);
-      this.events.contextMenu(it ?? labelled ?? groupAt(this.board, w.x, w.y), { x: e.clientX, y: e.clientY });
-    }, { signal });
-  }
-
   labelGroup(target: EventTarget | null): GroupNode | null {
     const label = (target as HTMLElement | null)?.closest?.(".group-label") as HTMLElement | null;
     return label ? this.board?.groups.get(label.dataset.group ?? "") ?? null : null;
@@ -429,24 +495,6 @@ export class Scene {
   setSpace(down: boolean) {
     this.space = down;
     this.host.classList.toggle("panning", down);
-  }
-
-  private onWheel(e: WheelEvent) {
-    e.preventDefault();
-    this.anim = null;
-    const p = this.local(e);
-    const lineScale = e.deltaMode === 1 ? 16 : 1;
-    const dx = e.deltaX * lineScale;
-    const dy = e.deltaY * lineScale;
-    // Pinch arrives as ctrl+wheel; a mouse wheel sends large vertical steps only.
-    const mouseWheel = e.deltaMode === 1 || (dx === 0 && Math.abs(dy) >= 40 && Number.isInteger(dy));
-    if (e.ctrlKey || e.metaKey || mouseWheel) {
-      this.zoomAt(p.x, p.y, Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.0022)));
-    } else {
-      this.cam.x += dx / this.cam.zoom;
-      this.cam.y += dy / this.cam.zoom;
-      this.invalidate();
-    }
   }
 
   /** Drop a drag in progress and put everything back (Escape, or the
@@ -464,19 +512,6 @@ export class Scene {
     return true;
   }
 
-  private onDouble(e: MouseEvent) {
-    if (!this.board || this.picking) return;
-    if (this.cropTool.active) return this.endCrop(true);
-    const p = this.local(e);
-    const w = this.toWorld(p.x, p.y);
-    const labelled = this.labelGroup(e.target);
-    if (labelled) return this.fitGroup(labelled);
-    const it = itemAt(this.board, w.x, w.y);
-    if (it) return it.kind === "file" ? this.events.openFile(it) : this.toggleZoom(it);
-    const g = headerAt(this.board, w.x, w.y);
-    if (g) this.fitGroup(g);
-  }
-
   /** Change the selection's layout as one undoable edit (flip, arrange, ...).
    *  Locked images (and everything, on a locked canvas) are left out unless
    *  `includeLocked` (for changes that don't move anything: lock, opacity, gray). */
@@ -490,6 +525,9 @@ export class Scene {
     fn(items);
     layoutBoard(this.board);
     this.events.edit({ before, after: snapshot(before.items.keys(), before.groups.keys()) });
+    // Search results show a flip, gray or opacity change at once.
+    boardChanged();
+    if (this.search) this.refreshSearch(false);
     this.invalidate();
   }
 
@@ -501,7 +539,7 @@ export class Scene {
 
   /** Crop one image (shows the whole picture with crop handles). */
   startCrop(it: ItemNode) {
-    if (!this.board || it.kind !== "image") return;
+    if (!this.board || it.kind !== "image" || this.search) return;
     if (this.cropTool.active) this.endCrop(true);
     this.cancelDrag();
     this.select([it]);
@@ -538,12 +576,17 @@ export class Scene {
 
   /** Glide to a saved view: a world rectangle. */
   goToRect(x: number, y: number, w: number, h: number) {
+    // A saved view is a place on the board itself.
+    if (this.search) this.clearSearch();
     this.zoomedOn = null;
     this.goTo(this.cameraFor(x, y, w, h, 0));
   }
 
   /** The world rectangle on screen now. */
   viewRect() {
+    // While searching, a saved view is the board's own view (results move as you type).
+    const b = this.beforeSearch;
+    if (this.search && b) return { x: b.x, y: b.y, w: this.renderer.width / b.zoom, h: this.renderer.height / b.zoom };
     return { x: this.cam.x, y: this.cam.y, w: this.renderer.width / this.cam.zoom, h: this.renderer.height / this.cam.zoom };
   }
 

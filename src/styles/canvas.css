@@ -244,3 +244,15 @@
 .group-label[data-style="bars"] {
   color: var(--ui-text);
 }
+
+/* Searching shows the results gathered in their own arrangement. Notes,
+   drawings and players belong to the board's layout, so they step aside, and
+   the results can't be resized, rotated or folded there. */
+.canvas-host.searching .notes,
+.canvas-host.searching .marks,
+.canvas-host.searching .players,
+.canvas-host.searching .sel-handle,
+.canvas-host.searching .sel-rotate,
+.canvas-host.searching .group-label .fold {
+  display: none;
+}

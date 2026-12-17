@@ -121,6 +121,10 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
       moveFolder: (g, to, at) => void session.moveFolder(g, to, at)
     });
     sceneRef.current = scene;
+    scene.onSearchEnd = () => {
+      setQuery("");
+      setMatches(null);
+    };
     scene.setGrayAll(tools.grayAll);
     scene.hierarchy = folderStyleRef.current;
     if (!backend.native) (window as unknown as { __locus: unknown }).__locus = { session, scene };
@@ -381,7 +385,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
       if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); runCommand("find"); return; }
       if (mod && e.key === "0") { e.preventDefault(); scene.fit(); return; }
       if (mod && e.key === "\\") { e.preventDefault(); runCommand("sidebar"); return; }
-      if (mod && e.key.toLowerCase() === "a" && !typing) { e.preventDefault(); scene.select(board.drawItems); return; }
+      if (mod && e.key.toLowerCase() === "a" && !typing) { e.preventDefault(); scene.select(scene.searching ? scene.found : board.drawItems); return; }
       if (mod && e.key.toLowerCase() === "d" && !typing) { e.preventDefault(); tools.duplicate(); return; }
       if (mod && !e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); void backend.newWindow(); return; }
       if (mod && e.shiftKey && !typing) {
@@ -403,7 +407,12 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
       if (e.key === " ") { e.preventDefault(); scene.setSpace(true); return; }
       const items = sel();
       switch (e.key) {
-        case "Escape": if (!scene.cancelDrag() && !scene.zoomOut()) scene.select([]); break;
+        case "Escape":
+          // Back out one step: a drag, a zoom, the search (to the view before it), the selection.
+          if (scene.cancelDrag() || scene.zoomOut()) break;
+          if (scene.searching) onQuery("");
+          else scene.select([]);
+          break;
         case "Enter": if (items[0]) { if (isFile(items[0])) void backend.openFile(items[0].path); else setViewer(items[0]); } break;
         case "a": case "A": if (items.length > 1) arrange(); break;
         case "]": scene.transformSelection((xs) => bringToFront(session.board, xs)); break;
@@ -483,7 +492,11 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
         {sidebar && !tools.compact && (
           <Sidebar
             board={board}
-            onPick={(g) => sceneRef.current?.fitGroup(g)}
+            onPick={(g) => {
+              // A folder with no results is only on the board itself.
+              if (sceneRef.current?.search && !sceneRef.current.search.groupGhostOf.has(g)) onQuery("");
+              sceneRef.current?.fitGroup(g);
+            }}
             views={objs.views}
             onView={objs.goView}
             onRenameView={(id) => void objs.renameView(id)}
