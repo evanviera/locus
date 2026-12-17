@@ -113,16 +113,114 @@ test("a corner handle scales the selected image", async ({ page }) => {
   expect(await width()).toBeGreaterThan(w0 * 1.2);
 });
 
-test("search dims the rest and Enter flies to each match", async ({ page }) => {
+type SearchHook = {
+  scene: {
+    cam: { x: number; y: number; zoom: number };
+    searching: boolean;
+    found: { path: string }[];
+    search: { board: { drawItems: { path: string; wx: number; wy: number; ww: number; wh: number }[]; drawGroups: unknown[] } } | null;
+    selection: Set<{ path: string }>;
+  };
+  session: { own: { items: Record<string, unknown>; groups: Record<string, unknown> }; board: { drawItems: { path: string; wx: number; wy: number; ww: number }[] } };
+};
+const hook = (page: Page) => page.evaluate(() => {
+  const { scene, session } = (window as unknown as { __locus: SearchHook }).__locus;
+  return {
+    cam: { ...scene.cam },
+    searching: scene.searching,
+    found: scene.found.length,
+    shown: scene.search?.board.drawItems.length ?? null,
+    folders: scene.search?.board.drawGroups.length ?? null,
+    real: session.board.drawItems.map((it) => [it.path, it.wx, it.wy, it.ww]),
+    saved: JSON.stringify(session.own)
+  };
+});
+
+test("search gathers the matches, hides the rest, and Enter flies to each", async ({ page }) => {
   await open(page);
   await page.keyboard.press("Control+f");
   await page.keyboard.type("seq_020");
   const count = Number(await page.locator(".search-count").textContent());
   expect(count).toBeGreaterThan(0);
+  const s = await hook(page);
+  expect(s.searching).toBe(true);
+  expect(s.shown).toBe(count);
+  // Gathered: every result is on screen at once.
+  const onScreen = await page.evaluate(() => {
+    const { scene } = (window as unknown as { __locus: SearchHook }).__locus;
+    const host = document.querySelector("[data-testid=canvas]")!.getBoundingClientRect();
+    return scene.search!.board.drawItems.every((it) => {
+      const x = (it.wx - scene.cam.x) * scene.cam.zoom, y = (it.wy - scene.cam.y) * scene.cam.zoom;
+      return x >= -1 && y >= -1 && x + it.ww * scene.cam.zoom <= host.width + 1;
+    });
+  });
+  expect(onScreen).toBe(true);
   await page.keyboard.press("Enter");
   const selected = await page.evaluate(() => [...(window as unknown as { __locus: Hook }).__locus.scene.selection].map((i) => i.path));
   expect(selected).toHaveLength(1);
   expect(selected[0]).toContain("Seq 020");
+});
+
+test("Escape leaves the search and puts back the exact view; nothing is saved or moved", async ({ page }) => {
+  await open(page, 2000);
+  await page.mouse.move(700, 450);
+  await page.mouse.wheel(0, -300);
+  await page.waitForTimeout(200);
+  const before = await hook(page);
+  await page.keyboard.press("Control+f");
+  await page.keyboard.type("mood");
+  const during = await hook(page);
+  expect(during.searching).toBe(true);
+  expect(during.found).toBeGreaterThan(0);
+  expect(during.cam).not.toEqual(before.cam);
+  // Clicking a result and dragging pans; it never moves the image.
+  const box = (await page.locator("[data-testid=canvas]").boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2 + 120, box.y + box.height / 2 + 60, { steps: 5 });
+  await page.mouse.up();
+  await page.keyboard.press("Escape");
+  const after = await hook(page);
+  expect(after.searching).toBe(false);
+  expect(after.cam).toEqual(before.cam);
+  expect(after.real).toEqual(before.real);
+  expect(after.saved).toBe(before.saved);
+  await expect(page.locator(".search-count")).toHaveCount(0);
+  await expect(page.locator('input[type="search"]')).toHaveValue("");
+});
+
+test("clearing the search box also returns to the board", async ({ page }) => {
+  await open(page);
+  const before = await hook(page);
+  await page.keyboard.press("Control+f");
+  await page.keyboard.type("mood");
+  expect((await hook(page)).searching).toBe(true);
+  await page.locator('input[type="search"]').fill("");
+  const after = await hook(page);
+  expect(after.searching).toBe(false);
+  expect(after.cam).toEqual(before.cam);
+});
+
+test("search stays fast on a big board", async ({ page }) => {
+  await open(page, 20000);
+  await page.keyboard.press("Control+f");
+  // Time each keystroke from input to the next painted frame.
+  const times = await page.evaluate(async () => {
+    const input = document.querySelector('input[type="search"]') as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    const out: number[] = [];
+    for (const q of ["s", "se", "seq", "seq_", "seq_0", "seq_01", "", "m", "mo", ""]) {
+      const t = performance.now();
+      setter.call(input, q);
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      await new Promise((r) => requestAnimationFrame(() => r(null)));
+      out.push(performance.now() - t);
+    }
+    return out;
+  });
+  console.log("search keystroke ms (20,000 images):", times.map((t) => t.toFixed(1)).join(" "));
+  // Software GL in CI is slow; on a real GPU this is a few milliseconds.
+  expect(Math.max(...times)).toBeLessThan(400);
 });
 
 test("dragging an image makes its group hold images where they're put, and saves the spot", async ({ page }) => {

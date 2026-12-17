@@ -107,6 +107,7 @@ export function onDown(s: Scene, e: PointerEvent) {
     return;
   }
   if (e.button !== 0) return;
+  if (s.search) return searchDown(s, e, w, pan);
   const sel = [...s.selection];
   const frozen = s.canvasLocked || sel.some((it) => it.locked);
   if (handle && frozen) return;
@@ -160,6 +161,23 @@ export function onDown(s: Scene, e: PointerEvent) {
   const header = headerAt(s.board, w.x, w.y);
   if (header) return s.canvasLocked ? void pan() : startGroupDrag(s, header, w);
   s.drag = { kind: "marquee", sx: p.x, sy: p.y, additive: e.shiftKey || e.metaKey };
+}
+
+/** Search results are a view, not the board: a press selects, and dragging
+ *  pans (nothing can be moved or resized there). */
+function searchDown(s: Scene, e: PointerEvent, w: { x: number; y: number }, pan: () => void) {
+  const it = s.real(itemAt(s.view!, w.x, w.y));
+  if (it) {
+    if (e.shiftKey || e.metaKey) {
+      if (s.selection.has(it)) s.selection.delete(it);
+      else s.selection.add(it);
+      s.events.selectionChanged(s.selection.size);
+    } else s.select([it]);
+  } else if (!e.shiftKey && !e.metaKey && s.selection.size && !s.labelGroup(e.target)) {
+    s.select([]);
+  }
+  pan();
+  s.invalidate();
 }
 
 export function onMove(s: Scene, e: PointerEvent) {
