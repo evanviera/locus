@@ -48,7 +48,10 @@ export const prefs = {
   setSidebar: (v: boolean) => write("locus:sidebar", v),
   /** Last options used in Arrange board. */
   arrange: (): ArrangeOptions => ({ ...DEFAULT_ARRANGE, ...read<Partial<ArrangeOptions>>("locus:arrange", {}) }),
-  setArrange: (o: ArrangeOptions) => write("locus:arrange", o)
+  setArrange: (o: ArrangeOptions) => write("locus:arrange", o),
+  /** Normalize's reference: the first image selected, or the average (personal, as in PureRef). */
+  normalizeFrom: (): "first" | "average" => (read<string>("locus:normalize-from", "average") === "first" ? "first" : "average"),
+  setNormalizeFrom: (v: "first" | "average") => write("locus:normalize-from", v)
 };
 
 export function applyTheme(t: Theme) {

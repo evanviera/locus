@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { COLLAPSED_H, buildBoard, freeze, itemRec, layoutBoard } from "../../src/lib/board";
-import { alignItems, distribute, normalize, pushItems, pushKey } from "../../src/lib/arrange";
+import { alignItems, distribute, pushItems, pushKey } from "../../src/lib/arrange";
+import { normalize } from "../../src/lib/normalize";
 import { notePlace, renderNote } from "../../src/lib/notes";
 import { snapBox } from "../../src/canvas/snap";
 import { BoardObjects } from "../../src/lib/objects";
@@ -95,10 +96,10 @@ describe("align, distribute, normalize", () => {
   });
 
   it("gives every image the same height, width or area, each keeping its center", () => {
-    for (const by of ["height", "width", "area", "longest"] as const) {
+    for (const by of ["height", "width", "area", "size"] as const) {
       const { board, items } = scattered();
       const centers = items.map((it) => ({ x: it.wx + it.ww / 2, y: it.wy + it.wh / 2 }));
-      normalize(items, by);
+      normalize(items, by, "average");
       layoutBoard(board);
       const m = items.map((it) => (by === "height" ? it.wh : by === "width" ? it.ww : by === "area" ? it.ww * it.wh : Math.max(it.ww, it.wh)));
       m.forEach((v) => expect(v).toBeCloseTo(m[0], 4));

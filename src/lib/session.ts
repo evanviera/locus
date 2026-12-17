@@ -302,6 +302,38 @@ export class Session {
     return true;
   }
 
+  /** Move the files behind these images to the system Trash, after asking.
+   *  Locus can't take a file back out of the Trash, so this has no undo; the
+   *  dialog says where to find them. Returns how many went. */
+  async trashFiles(picked: ItemNode[]): Promise<number> {
+    const items = sourcesOf(this.board, picked);
+    if (!items.length) return 0;
+    const one = items.length === 1;
+    const sure = await this.ask({
+      title: one ? `Move “${items[0].img.name}” to the Trash?` : `Move ${items.length.toLocaleString()} files to the Trash?`,
+      body: `This deletes ${one ? "the file" : "the files"} from the board folder on disk, for everyone who shares it. You can get ${one ? "it" : "them"} back from the Trash, but not with Undo.`,
+      confirm: "Move to Trash"
+    });
+    if (!sure) return 0;
+    let gone: string[] = [];
+    try {
+      gone = await this.backend.trashFiles(items.map((it) => it.path));
+    } catch (e) {
+      this.onNotice(`Couldn't move ${one ? items[0].img.name : "the files"} to the Trash. ${String(e)}`);
+      return 0;
+    }
+    for (const p of gone) {
+      this.tombstone(p);
+      // Duplicates of a file that's gone go with it.
+      for (const node of this.board.instances.get(p) ?? []) if (node.inst) this.forgetInstance(node.inst);
+    }
+    await this.flush();
+    await this.reload(true);
+    if (gone.length < items.length) this.onNotice(`Moved ${gone.length} of ${items.length} files to the Trash. The rest were no longer on disk.`);
+    else this.onNotice(`Moved ${one ? items[0].img.name : `${gone.length.toLocaleString()} files`} to the Trash.`);
+    return gone.length;
+  }
+
   async createFolder(parent: { path: string }, name: string): Promise<string | null> {
     try {
       const path = await this.backend.createFolder(parent.path, name);

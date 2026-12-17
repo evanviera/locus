@@ -348,7 +348,7 @@ test("right-click on an image: Move to › folder asks, then moves the file", as
   for (const label of ["Zoom to image", "View full size", "Copy image", "Copy path", "Rename…", "Bring to front", "Send to back", "Rotate and flip", "Reset size"]) {
     await expect(page.getByRole("menuitem", { name: new RegExp(`^${label}`) })).toBeVisible();
   }
-  await item(page, "Move to").hover();
+  await page.getByRole("menuitem", { name: "Move to", exact: true }).hover();
   await item(page, "Props").click();
   const dialog = page.getByTestId("confirm");
   await expect(dialog).toContainText("Move “mood_004.jpg” to “Props”?");

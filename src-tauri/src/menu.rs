@@ -67,11 +67,43 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
     )?;
     // Single-letter shortcuts (C, G, I) are handled by the canvas, not the
     // menu: a menu accelerator would fire while typing in the search box.
+    // PureRef's keys for Arrange and Normalize.
+    let arrange_menu = Submenu::with_items(
+        app,
+        "Arrange",
+        true,
+        &[
+            &item(app, "locus:arrange-optimal", "Optimal", Some("CmdOrCtrl+P"))?,
+            &item(app, "locus:arrange-name", "By Name", Some("CmdOrCtrl+Alt+N"))?,
+            &item(app, "locus:arrange-path", "By Path", Some("CmdOrCtrl+Alt+D"))?,
+            &item(app, "locus:arrange-order", "By Order", Some("CmdOrCtrl+Alt+O"))?,
+            &item(app, "locus:arrange-addition", "By Addition", Some("CmdOrCtrl+Alt+A"))?,
+            &item(app, "locus:arrange-random", "Randomly", Some("CmdOrCtrl+Alt+R"))?,
+        ],
+    )?;
+    let normalize_menu = Submenu::with_items(
+        app,
+        "Normalize",
+        true,
+        &[
+            &item(app, "locus:normalize-from-first", "From First Selected", None)?,
+            &item(app, "locus:normalize-from-average", "From Average", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item(app, "locus:normalize-height", "Height", Some("CmdOrCtrl+Alt+ArrowLeft"))?,
+            &item(app, "locus:normalize-width", "Width", Some("CmdOrCtrl+Alt+ArrowRight"))?,
+            &item(app, "locus:normalize-size", "Size", Some("CmdOrCtrl+Alt+ArrowUp"))?,
+            &item(app, "locus:normalize-area", "Area", None)?,
+            &item(app, "locus:normalize-scale", "Scale", Some("CmdOrCtrl+Alt+ArrowDown"))?,
+        ],
+    )?;
     let image_menu = Submenu::with_items(
         app,
         "Image",
         true,
         &[
+            &arrange_menu,
+            &normalize_menu,
+            &PredefinedMenuItem::separator(app)?,
             &item(app, "locus:draw", "Draw", None)?,
             &PredefinedMenuItem::separator(app)?,
             &item(app, "locus:crop", "Crop", None)?,
@@ -87,6 +119,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &item(app, "locus:ungroup", "Ungroup", Some("CmdOrCtrl+Shift+G"))?,
             &PredefinedMenuItem::separator(app)?,
             &item(app, "locus:export-selection", "Export Selection as PNG…", None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &item(app, "locus:delete", "Move to Trash…", None)?,
         ],
     )?;
     let view_menu = Submenu::with_items(

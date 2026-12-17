@@ -18,6 +18,7 @@ import { CloudStatus } from "./CloudStatus.js";
 import { ConfirmDialog, type ConfirmRequest } from "./ConfirmDialog.js";
 import { ArrangePanel } from "./ArrangePanel.js";
 import { useArrange } from "./useArrange.js";
+import { useLayoutCommands } from "./useLayoutCommands.js";
 import { useReferenceTools } from "./useReferenceTools.js";
 import { ColorPicker } from "./ColorPicker.js";
 import { CompactBar } from "./CompactBar.js";
@@ -81,6 +82,9 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
   const objs = useBoardObjects(sceneRef, hostRef, session, backend, setNotice);
   const objsRef = useRef(objs);
   objsRef.current = objs;
+  const layout = useLayoutCommands(sceneRef, session, setNotice);
+  const layoutRef = useRef(layout);
+  layoutRef.current = layout;
   const drawing = useDrawing(session, objs.alsoRefresh, setNotice);
   const drawingRef = useRef(drawing);
   drawingRef.current = drawing;
@@ -276,6 +280,11 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
       fitBoard: () => scene.fit(),
       select: (items) => scene.select(items),
       transform: (fn) => scene.transformSelection(fn),
+      arrangeBy: layout.arrangeBy,
+      normalize: layout.normalize,
+      normalizeFrom: layout.normalizeFrom,
+      setNormalizeFrom: layout.setNormalizeFrom,
+      trash: (items) => layout.remove(items),
       arrange,
       sameSize,
       tidy: tidyGroup,
@@ -339,6 +348,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
       const scene = sceneRef.current;
       if (!scene) return;
       if (toolsRef.current.command(cmd)) return;
+      if (layoutRef.current.command(cmd)) return;
       if (objsRef.current.command(cmd)) return;
       switch (cmd) {
         case "undo": return void session.undo();
@@ -373,6 +383,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
       if (!typing && drawingRef.current.key(e)) return;
       if (!typing && tools.key(e)) return;
       if (!typing && objsRef.current.key(e)) return;
+      if (!typing && layoutRef.current.key(e)) return;
       const mod = e.metaKey || e.ctrlKey;
       const push = mod && !typing && !e.shiftKey && !e.altKey ? pushKey(e.key) : null;
       if (push) {
@@ -426,7 +437,6 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
         case "G": tools.command("gray-all"); break;
         case "i": case "I": tools.setPicking(!tools.picking); break;
         case "k": case "K": playbackRef.current.toggle(); break;
-        case "Backspace": case "Delete": if (items.some((it) => it.inst)) { e.preventDefault(); tools.removeInstances(); } break;
         case "/": e.preventDefault(); runCommand("find"); break;
         case "=": case "+": scene.zoomAt(scene.renderer.width / 2, scene.renderer.height / 2, 1.25); break;
         case "-": scene.zoomAt(scene.renderer.width / 2, scene.renderer.height / 2, 0.8); break;

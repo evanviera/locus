@@ -35,6 +35,8 @@ rustls = { version = "0.23", default-features = false, features = ["ring"] }
 # Reading PureRef 2 boards (.pur files hold a SQLite database).
 rusqlite = { version = "0.43", features = ["bundled"] }
 resvg = "0.51.0"
+# Delete key: files go to the system Trash, never deleted outright.
+trash = "5"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-updater = "2"
