@@ -94,7 +94,7 @@ test("? opens the keyboard shortcuts and Escape closes them", async ({ page }) =
   await page.getByTestId("canvas").click({ position: { x: 5, y: 5 } });
   await page.keyboard.press("?");
   const sheet = page.getByTestId("shortcuts");
-  await expect(sheet).toContainText("Normalize height, width, size, scale");
+  await expect(sheet).toContainText("Normalize height");
   await page.keyboard.press("Escape");
   await expect(sheet).toHaveCount(0);
   await menu(page, "shortcuts");

@@ -1,15 +1,13 @@
-import { useState } from "react";
 import type { Scene } from "../canvas/scene";
 import type { ItemNode } from "../lib/board";
 import { isFile, sourceOf, sourcesOf } from "../lib/board.js";
-import { type AlignEdge, type PushDir, alignItems, distribute, pushItems, pushKey } from "../lib/arrange.js";
+import { type AlignEdge, type PushDir, alignItems, distribute, pushItems } from "../lib/arrange.js";
 import { FOLDER_STYLES, type FolderStyle } from "../lib/prefs.js";
 import { type MenuActions, bringToFront, resetSize, sendToBack } from "./menus.js";
-import { Shortcuts } from "./Shortcuts.js";
 
 // The menu bar's commands that act on the selection (Image and Arrange
 // menus, plus a few in File, Edit and View), the same things the right-click
-// menus offer, and the Keyboard Shortcuts sheet (Help menu, or ?).
+// menus offer. Keys for them are in lib/keymap.ts (useKeys).
 
 const turn = (r: number) => ((r % 360) + 540) % 360 - 180;
 const OPACITY: Record<string, number> = { "opacity-100": 1, "opacity-75": 0.75, "opacity-50": 0.5, "opacity-25": 0.25 };
@@ -19,7 +17,6 @@ const ALIGN: Record<string, AlignEdge> = {
 };
 
 interface Deps {
-  mac: boolean;
   scene(): Scene | null;
   actions(): MenuActions;
   notify(text: string): void;
@@ -28,11 +25,8 @@ interface Deps {
 }
 
 export function useMenuBar(d: Deps) {
-  const [sheet, setSheet] = useState(false);
-
   /** A menu command. True if it was one of these. */
   const command = (cmd: string): boolean => {
-    if (cmd === "shortcuts") return setSheet((v) => !v), true;
     if (cmd === "close-board") return d.closeBoard(), true;
     if (cmd.startsWith("folder-style-")) {
       const s = cmd.slice("folder-style-".length);
@@ -96,24 +90,5 @@ export function useMenuBar(d: Deps) {
     return false;
   };
 
-  /** Keys (not while typing). True if handled. */
-  const key = (e: KeyboardEvent): boolean => {
-    const scene = d.scene;
-    const mod = e.metaKey || e.ctrlKey;
-    let cmd: string | null = null;
-    const push = mod && !e.shiftKey && !e.altKey ? pushKey(e.key) : null;
-    // PureRef's align keys: push the selection against that side.
-    if (push) cmd = scene()?.selection.size ? `push-${push}` : null;
-    else if ((!mod && e.key === "?") || (mod && e.key === "/")) cmd = "shortcuts";
-    // The menu bar's ⌘= and ⌘−; plain = and − zoom too (BoardScreen).
-    else if (mod && !e.altKey && (e.key === "=" || e.key === "+")) cmd = "zoom-in";
-    else if (mod && !e.altKey && e.key === "-") cmd = "zoom-out";
-    else if (sheet && e.key === "Escape") cmd = "shortcuts";
-    if (!cmd) return false;
-    e.preventDefault();
-    return command(cmd);
-  };
-
-  const overlay = sheet ? <Shortcuts mac={d.mac} onClose={() => setSheet(false)} /> : null;
-  return { command, key, overlay, open: sheet };
+  return { command };
 }

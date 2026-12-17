@@ -327,12 +327,6 @@ export function useBoardObjects(sceneRef: RefObject<Scene | null>, hostRef: RefO
       notes.current?.select(null);
       return true;
     }
-    if (mod && e.key.toLowerCase() === "g") {
-      e.preventDefault();
-      if (e.shiftKey) ungroup();
-      else group();
-      return true;
-    }
     if (mod && /^[1-9]$/.test(e.key)) {
       const v = views[Number(e.key) - 1];
       if (v) {
@@ -340,12 +334,6 @@ export function useBoardObjects(sceneRef: RefObject<Scene | null>, hostRef: RefO
         goView(v[0]);
         return true;
       }
-    }
-    if (mod || e.altKey) return false;
-    switch (e.key) {
-      case "n": case "N": e.preventDefault(); addNote(); return true;
-      case "l": toggleLock(); return true;
-      case "L": toggleCanvasLock(); return true;
     }
     return false;
   };

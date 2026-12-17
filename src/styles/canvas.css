@@ -44,15 +44,6 @@
   transform-origin: 0 0;
 }
 
-.group-label.tag {
-  height: 22px;
-  padding: 0 var(--ui-space-4);
-  align-items: center;
-  color: var(--ui-text);
-  background: var(--ui-surface-raised);
-  border-radius: var(--ui-radius-sm);
-}
-
 .group-label .name {
   overflow: hidden;
   text-overflow: ellipsis;

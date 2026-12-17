@@ -31,6 +31,9 @@ import { useDrawing } from "./useDrawing.js";
 import { useMenuBar } from "./useMenuBar.js";
 import { trashFolder } from "../lib/trash.js";
 import { DrawBar } from "./DrawBar.js";
+import { useKeys } from "./useKeys.js";
+import { BY_ID } from "../lib/keymap.js";
+import { SpacingPanel } from "./SpacingPanel.js";
 
 /** Show a folder (or the whole board) because a link asked to. */
 export interface FocusRequest {
@@ -74,6 +77,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
   const [cloudLeft, setCloudLeft] = useState(0);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const [cloudPaused, setCloudPaused] = useState(false);
+  const [spacingOpen, setSpacingOpen] = useState(false);
   const showStats = new URLSearchParams(location.search).has("stats");
   const arrangeBoard = useArrange(session);
   const tools = useReferenceTools(sceneRef, hostRef, session, setNotice);
@@ -93,9 +97,15 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
   const playback = usePlayback(session, () => toolsRef.current.grayAll);
   const playbackRef = useRef(playback);
   playbackRef.current = playback;
-  const bar = useMenuBar({ mac: isMac, scene: () => sceneRef.current, actions: () => actions(), notify: (text) => setNotice({ text }), setFolderStyle, closeBoard: onClose });
+  const bar = useMenuBar({ scene: () => sceneRef.current, actions: () => actions(), notify: (text) => setNotice({ text }), setFolderStyle, closeBoard: onClose });
   const barRef = useRef(bar);
   barRef.current = bar;
+  const keys = useKeys({
+    mac: isMac, backend, board: () => session.board, selection: () => sel(), run: (cmd) => runRef.current(cmd), notify: (text) => setNotice({ text }),
+    moveTo: (items, to, copy) => void session.moveFiles(items, to, copy, session.belowContents(to, items[0]))
+  });
+  const keysRef = useRef(keys);
+  keysRef.current = keys;
 
   const board = session.board;
   let imageCount = 0;
@@ -114,7 +124,10 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
   useEffect(() => {
     const scene = new Scene(hostRef.current!, canvasRef.current!, overlayRef.current!, (p, t) => backend.loadThumb(p, t).catch((err) => poster(p, t, err)), {
       edit: (change) => session.edit(change),
-      moveFiles: (items, to, copy, at) => void session.moveFiles(items, to, copy, at),
+      moveFiles: (items, to, copy, at) => {
+        keysRef.current.rememberMove(to.path, copy);
+        void session.moveFiles(items, to, copy, at);
+      },
       openViewer: (it) => setViewer(sourceOf(session.board, it)),
       openFile: (it) => void backend.openFile(it.path),
       contextMenu: (target, at) => openMenu(target, at),
@@ -291,7 +304,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
       arrange,
       sameSize,
       tidy: tidyGroup,
-      moveTo: (items, to, copy) => void session.moveFiles(items, to, copy, session.belowContents(to, items[0])),
+      moveTo: (items, to, copy) => keys.moveInto(items, to.path, copy),
       intoNewFolder: (items) => void session.groupIntoNewFolder(items),
       moveFolder: (g, to) => void session.moveFolder(g, to),
       newFolder: (parent) => void newFolder(parent),
@@ -328,7 +341,8 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
       importPureRef: (folder) => importPur(folder),
       draw: () => drawingRef.current.setOn(true),
       playing: playbackRef.current.playing,
-      togglePlay: () => playbackRef.current.toggle()
+      togglePlay: () => playbackRef.current.toggle(),
+      spacing: () => setSpacingOpen(true)
     };
   };
 
@@ -343,13 +357,16 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
     const scene = sceneRef.current!;
     const local = scene.local({ clientX: at.x, clientY: at.y });
     const items = !target ? canvasMenu(a, scene.toWorld(local.x, local.y)) : "img" in target ? itemMenu(a, target, sel()) : groupMenu(a, target);
-    setMenu({ ...at, items });
+    setMenu({ ...at, items: keys.repeatable(items) });
   }
 
   const runCommand = useCallback(
     (cmd: string) => {
       const scene = sceneRef.current;
       if (!scene) return;
+      const def = BY_ID.get(cmd);
+      if (def?.repeat) keysRef.current.remember(def.label, () => runRef.current(cmd));
+      if (keysRef.current.command(cmd)) return;
       if (toolsRef.current.command(cmd)) return;
       if (layoutRef.current.command(cmd)) return;
       if (barRef.current.command(cmd)) return;
@@ -358,6 +375,9 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
         case "undo": return void session.undo();
         case "redo": return void session.redo();
         case "find": searchRef.current?.focus(); searchRef.current?.select(); return;
+        case "select-all": return scene.select(scene.searching ? scene.found : session.board.drawItems);
+        case "new-window": return void backend.newWindow();
+        case "spacing": return setSpacingOpen((v) => !v);
         case "fit": return scene.fit();
         case "sidebar": return setSidebar((s) => !s);
         case "reload": return void session.reload(true);
@@ -376,34 +396,23 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
     [session, backend]
   );
 
+  const runRef = useRef(runCommand);
+  runRef.current = runCommand;
   useEffect(() => backend.on("menu", runCommand), [backend, runCommand]);
 
-  // Keyboard shortcuts (the native menu sends the same commands on macOS).
+  // Keyboard shortcuts: commands come from the keymap (useKeys; the menu bar
+  // sends the same commands). Modes (drawing, cropping, a selected note) get
+  // their keys first; then the few keys that aren't commands.
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
       const scene = sceneRef.current;
-      if (!scene || viewer || confirmReq || arrangeBoard.open) return;
-      if (barRef.current.open) return void barRef.current.key(e);
-      const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select");
-      if (!typing && drawingRef.current.key(e)) return;
-      if (!typing && tools.key(e)) return;
-      if (!typing && objsRef.current.key(e)) return;
-      if (!typing && layoutRef.current.key(e)) return;
-      if (!typing && barRef.current.key(e)) return;
+      const k = keysRef.current;
+      if (!scene || viewer || confirmReq || arrangeBoard.open || k.busy) return;
+      if (k.sheet) return k.sheetKey(e);
+      const typing = !!(e.target as HTMLElement)?.closest?.("input, textarea, select");
+      if (!typing && (drawingRef.current.key(e) || tools.key(e) || objsRef.current.key(e))) return;
+      if (k.dispatch(e, typing)) return;
       const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); runCommand(e.shiftKey ? "redo" : "undo"); return; }
-      if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); runCommand("find"); return; }
-      if (mod && e.key === "0") { e.preventDefault(); scene.fit(); return; }
-      if (mod && e.key === "\\") { e.preventDefault(); runCommand("sidebar"); return; }
-      if (mod && e.key.toLowerCase() === "a" && !typing) { e.preventDefault(); scene.select(scene.searching ? scene.found : board.drawItems); return; }
-      if (mod && e.key.toLowerCase() === "d" && !typing) { e.preventDefault(); tools.duplicate(); return; }
-      if (mod && !e.shiftKey && e.key.toLowerCase() === "n") { e.preventDefault(); void backend.newWindow(); return; }
-      if (mod && e.shiftKey && !typing) {
-        const k = e.key.toLowerCase();
-        const cmd = k === "t" ? "on-top" : k === "m" ? "compact" : k === "f" ? "fit-window" : null;
-        // The native menu takes these first where it has them (as with Undo).
-        if (cmd) { e.preventDefault(); tools.command(cmd); return; }
-      }
       if (mod && e.key.toLowerCase() === "c" && !typing && !window.getSelection()?.toString()) {
         const items = sel();
         if (!items.length) return;
@@ -416,29 +425,14 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
       if (typing) return;
       if (e.key === " ") { e.preventDefault(); scene.setSpace(true); return; }
       const items = sel();
-      switch (e.key) {
-        case "Escape":
-          // Back out one step: a drag, a zoom, the search (to the view before it), the selection.
-          if (scene.cancelDrag() || scene.zoomOut()) break;
-          if (scene.searching) onQuery("");
-          else scene.select([]);
-          break;
-        case "Enter": if (items[0]) { if (isFile(items[0])) void backend.openFile(items[0].path); else setViewer(items[0]); } break;
-        case "a": case "A": if (items.length > 1) arrange(); break;
-        case "]": if (items.length) runCommand("bring-front"); break;
-        case "[": if (items.length) runCommand("send-back"); break;
-        case "f": case "F": items.length ? scene.fitItems(items) : scene.fit(); break;
-        case "h": case "H": if (items.length) runCommand("flip-h"); break;
-        case "v": case "V": if (items.length) runCommand("flip-v"); break;
-        case "r": case "R": if (items.length) runCommand("reset-transform"); break;
-        case "c": case "C": if (items.length === 1) tools.crop(items[0]); break;
-        case "g": e.shiftKey ? tools.command("gray-all") : tools.toggleGray(); break;
-        case "G": tools.command("gray-all"); break;
-        case "i": case "I": tools.setPicking(!tools.picking); break;
-        case "k": case "K": playbackRef.current.toggle(); break;
-        case "/": e.preventDefault(); runCommand("find"); break;
-        case "=": case "+": runCommand("zoom-in"); break;
-        case "-": runCommand("zoom-out"); break;
+      if (e.key === "Escape") {
+        // Back out one step: a drag, a zoom, the search (to the view before it), the selection.
+        if (scene.cancelDrag() || scene.zoomOut()) return;
+        if (scene.searching) onQuery("");
+        else scene.select([]);
+      } else if (e.key === "Enter" && items[0]) {
+        if (isFile(items[0])) void backend.openFile(items[0].path);
+        else setViewer(items[0]);
       }
     };
     const up = (e: KeyboardEvent) => {
@@ -451,7 +445,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
       window.removeEventListener("keyup", up);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewer, runCommand, board, confirmReq, arrangeBoard.open, tools.picking, tools.compact, tools.grayAll, tools.onTop]);
+  }, [viewer, runCommand, board, confirmReq, arrangeBoard.open, tools.picking, tools.compact, tools.grayAll, tools.onTop, keys.sheet, keys.busy]);
 
   const onQuery = (q: string) => {
     setQuery(q);
@@ -582,8 +576,11 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
           onCancel={arrangeBoard.cancel}
         />
       )}
-      {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} />}
-      {bar.overlay}
+      {spacingOpen && (
+        <SpacingPanel mac={isMac} onArrangeBoard={() => { setSpacingOpen(false); arrangeBoard.start(null); }} onClose={() => setSpacingOpen(false)} />
+      )}
+      {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} onAssign={(cmd) => keys.record(cmd, "all")} />}
+      {keys.overlay}
       {confirmReq && <ConfirmDialog req={confirmReq} onDone={() => setConfirmReq(null)} />}
       {notice && (
         <div className="toast" role="status">

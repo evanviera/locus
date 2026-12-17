@@ -1,4 +1,5 @@
 import { useEffect, useRef } from "react";
+import { ResizeHandle, useWidth } from "./Resizer.js";
 import { ITEM_SORTS, type ItemSort } from "../lib/board.js";
 import {
   type ArrangeOptions, type BoardLayout, type GroupSort, DEFAULT_ARRANGE, GROUP_SORTS, GROUP_SORT_NAMES, ITEM_SORT_NAMES, LAYOUTS,
@@ -20,6 +21,7 @@ interface Props {
  *  as one undoable step, Cancel (or Escape) puts everything back. */
 export function ArrangePanel({ folder, anyFree, options: o, onChange, onApply, onCancel }: Props) {
   const ref = useRef<HTMLDivElement>(null);
+  const size = useWidth("arrange", 360, 300, 640);
   const set = <K extends keyof ArrangeOptions>(k: K, v: ArrangeOptions[K]) => onChange({ ...o, [k]: v });
 
   useEffect(() => {
@@ -46,6 +48,7 @@ export function ArrangePanel({ folder, anyFree, options: o, onChange, onApply, o
     <div
       ref={ref}
       className="arrange-panel"
+      style={{ width: `min(${size.width}px, calc(100vw - 32px))` }}
       role="dialog"
       aria-label={folder ? `Arrange ${folder.name}` : "Arrange board"}
       data-testid="arrange"
@@ -55,6 +58,7 @@ export function ArrangePanel({ folder, anyFree, options: o, onChange, onApply, o
         if (e.key === "Enter" && (e.target as HTMLElement).tagName !== "BUTTON") onApply();
       }}
     >
+      <ResizeHandle edge="left" size={size} label="Arrange panel width" />
       <h2>{folder ? `Arrange “${folder.name}”` : "Arrange board"}</h2>
       {!folder && (
         <>

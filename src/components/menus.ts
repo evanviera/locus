@@ -1,5 +1,6 @@
 import { type Board, type GroupNode, type ItemNode, ROW_H, isFile, sourceOf, sourcesOf } from "../lib/board.js";
 import type { MenuEntry, MenuItem } from "./ContextMenu";
+import { subtreeItems } from "../lib/tree.js";
 import { type AlignEdge, type PushDir, alignItems, distribute, pushItems } from "../lib/arrange.js";
 import type { NormalizeBy, NormalizeFrom } from "../lib/normalize";
 import type { ArrangeMode } from "../lib/arrangeBy";
@@ -86,6 +87,8 @@ export interface MenuActions {
   trash(items: ItemNode[]): void;
   /** Move a folder and everything in it to the Trash (asks first). */
   trashFolder(g: GroupNode): void;
+  /** Arrange › Spacing… (the gaps arranging uses, snapping). */
+  spacing(): void;
 }
 
 const MOD = (mac: boolean) => (mac ? "⌘" : "Ctrl+");
@@ -121,86 +124,88 @@ export function itemMenu(a: MenuActions, target: ItemNode, items: ItemNode[]): M
   const instances = items.filter((it) => it.inst);
   const what = one ? "" : ` ${items.length} files`;
   const open: MenuEntry[] = !one
-    ? [{ label: `Fit ${items.length} selected`, hint: "F", run: () => a.fitItems(items) }]
+    ? [{ label: `Fit ${items.length} selected`, cmd: "zoom-selection", run: () => a.fitItems(items) }]
     : file
       ? [{ label: "Open", hint: "↩", run: () => a.openFile(target) }]
       : [
           { label: "Zoom to image", hint: "Double-click", run: () => a.zoomTo(target) },
           { label: "View full size", hint: "↩", run: () => a.view(target) },
-          { label: "Open in default app", run: () => a.openFile(target) }
+          { label: "Open in default app", cmd: "open-default", run: () => a.openFile(target) }
         ];
   const clip: MenuEntry[] = [
     ...(one && !file ? [{ label: "Copy image", hint: `${MOD(a.isMac)}C`, run: () => a.copyImage(target) }] : []),
     {
       label: one ? "Copy path" : `Copy ${items.length} paths`,
+      cmd: "copy-path",
       run: () => a.copyText(files.map((it) => a.fullPath(it.path)).join("\n"), files.length === 1 ? "Path" : "Paths")
     },
-    { label: finder(a.isMac), run: () => a.reveal(target.path) },
-    { label: "Rename…", disabled: files.length !== 1, run: () => a.renameFile(sourceOf(a.board, target)) }
+    { label: finder(a.isMac), cmd: "reveal-selection", run: () => a.reveal(target.path) },
+    { label: "Rename…", cmd: "rename", disabled: files.length !== 1, run: () => a.renameFile(sourceOf(a.board, target)) }
   ];
   const disk: MenuEntry[] = [
-    { label: `Move${what} to`, submenu: folderList(a, files, false) },
-    { label: `Copy${what} to`, submenu: folderList(a, files, true) },
-    { label: files.length === 1 ? "Put in a new folder…" : `Put ${files.length} files in a new folder…`, run: () => a.intoNewFolder(files) },
-    { label: files.length === 1 ? "Move to Trash…" : `Move ${files.length} files to Trash…`, hint: "⌫", run: () => a.trash(items) }
+    { label: `Move${what} to`, cmd: "move-to", submenu: folderList(a, files, false) },
+    { label: `Copy${what} to`, cmd: "copy-to", submenu: folderList(a, files, true) },
+    { label: files.length === 1 ? "Put in a new folder…" : `Put ${files.length} files in a new folder…`, cmd: "into-new-folder", run: () => a.intoNewFolder(files) },
+    { label: files.length === 1 ? "Move to Trash…" : `Move ${files.length} files to Trash…`, cmd: "delete", run: () => a.trash(items) }
   ];
   const study: MenuEntry[] = pics.length
     ? [
-        { label: "Crop", hint: "C", disabled: !one, run: () => a.crop(target) },
-        ...(pics.some((it) => it.crop) ? [{ label: one ? "Reset crop" : "Reset crops", run: () => a.resetCrop(pics) }] : []),
-        { label: pics.every((it) => it.gray) ? "Show in color" : "Grayscale", hint: "G", run: () => a.toggleGray(pics) },
-        { label: one ? "Duplicate on canvas" : `Duplicate ${pics.length} on canvas`, hint: `${MOD(a.isMac)}D`, run: () => a.duplicate(pics) },
+        { label: "Crop", cmd: "crop", disabled: !one, run: () => a.crop(target) },
+        ...(pics.some((it) => it.crop) ? [{ label: one ? "Reset crop" : "Reset crops", cmd: "reset-crop", run: () => a.resetCrop(pics) }] : []),
+        { label: pics.every((it) => it.gray) ? "Show in color" : "Grayscale", cmd: "gray", run: () => a.toggleGray(pics) },
+        { label: one ? "Duplicate on canvas" : `Duplicate ${pics.length} on canvas`, cmd: "duplicate", run: () => a.duplicate(pics) },
         ...(instances.length
-          ? [{ label: instances.length === 1 ? "Remove duplicate from canvas" : `Remove ${instances.length} duplicates from canvas`, hint: "⌫", run: () => a.removeInstances(instances) }]
+          ? [{ label: instances.length === 1 ? "Remove duplicate from canvas" : `Remove ${instances.length} duplicates from canvas`, cmd: "remove-instance", hint: "⌫", run: () => a.removeInstances(instances) }]
           : []),
-        { label: "Pick a color", hint: "I", run: a.pickColor }
+        { label: "Pick a color", cmd: "pick-color", run: a.pickColor }
       ]
     : [];
   const transform: MenuItem = {
     label: "Rotate and flip",
     submenu: [
-      { label: "Rotate 90° right", run: () => a.transform((xs) => xs.forEach((it) => (it.rot = turn(it.rot + 90)))) },
-      { label: "Rotate 90° left", run: () => a.transform((xs) => xs.forEach((it) => (it.rot = turn(it.rot - 90)))) },
+      { label: "Rotate 90° right", cmd: "rotate-right", run: () => a.transform((xs) => xs.forEach((it) => (it.rot = turn(it.rot + 90)))) },
+      { label: "Rotate 90° left", cmd: "rotate-left", run: () => a.transform((xs) => xs.forEach((it) => (it.rot = turn(it.rot - 90)))) },
       "-",
-      { label: "Flip horizontal", hint: "H", run: () => a.transform((xs) => xs.forEach((it) => (it.fx = !it.fx))) },
-      { label: "Flip vertical", hint: "V", run: () => a.transform((xs) => xs.forEach((it) => (it.fy = !it.fy))) },
+      { label: "Flip horizontal", cmd: "flip-h", run: () => a.transform((xs) => xs.forEach((it) => (it.fx = !it.fx))) },
+      { label: "Flip vertical", cmd: "flip-v", run: () => a.transform((xs) => xs.forEach((it) => (it.fy = !it.fy))) },
       "-",
-      { label: "Reset rotation and flip", hint: "R", run: () => a.transform((xs) => xs.forEach((it) => { it.rot = 0; it.fx = false; it.fy = false; })) }
+      { label: "Reset rotation and flip", cmd: "reset-transform", run: () => a.transform((xs) => xs.forEach((it) => { it.rot = 0; it.fx = false; it.fy = false; })) }
     ]
   };
   const arrange: MenuEntry[] = [
-    { label: "Bring to front", hint: "]", run: () => a.transform((xs) => bringToFront(a.board, xs)) },
-    { label: "Send to back", hint: "[", run: () => a.transform((xs) => sendToBack(a.board, xs)) },
+    { label: "Bring to front", cmd: "bring-front", run: () => a.transform((xs) => bringToFront(a.board, xs)) },
+    { label: "Send to back", cmd: "send-back", run: () => a.transform((xs) => sendToBack(a.board, xs)) },
     transform,
-    { label: one ? "Reset size" : "Reset sizes", run: () => a.transform(resetSize) },
+    { label: one ? "Reset size" : "Reset sizes", cmd: "reset-size", run: () => a.transform(resetSize) },
     ...(one
       ? []
       : [
-          { label: "Arrange", submenu: [...arrangeMenu(a), "-" as const, { label: "In tidy rows", hint: "A", run: a.arrange }] },
+          { label: "Arrange", submenu: [...arrangeMenu(a), "-" as const, { label: "In tidy rows", cmd: "tidy-rows", run: a.arrange }] },
           { label: "Align and distribute", submenu: alignMenu(a) },
           { label: "Normalize", submenu: normalizeMenu(a) }
         ])
   ];
   const locked = items.every((it) => it.locked);
   const layer: MenuEntry[] = [
-    ...(one ? [{ label: "Add caption", run: () => a.caption(target) }] : []),
-    { label: locked ? "Unlock" : "Lock in place", hint: "L", run: () => a.toggleLock(items) },
+    ...(one ? [{ label: "Add caption", cmd: "caption", run: () => a.caption(target) }] : []),
+    { label: locked ? "Unlock" : "Lock in place", cmd: "lock", run: () => a.toggleLock(items) },
     ...(pics.length
       ? [{
           label: "Opacity",
           submenu: [1, 0.75, 0.5, 0.25].map((v) => ({
             label: `${Math.round(v * 100)}%${pics.every((it) => Math.abs(it.opacity - v) < 0.01) ? "  ✓" : ""}`,
+            cmd: `opacity-${Math.round(v * 100)}`,
             run: () => a.setOpacity(v, pics)
           }))
         }]
       : []),
-    ...(one ? [] : [{ label: "Group", hint: `${MOD(a.isMac)}G`, run: () => a.group(items) }]),
-    ...(a.inGroup(items) ? [{ label: "Ungroup", hint: `⇧${MOD(a.isMac)}G`, run: () => a.ungroup(items) }] : []),
-    { label: one ? "Export as PNG…" : `Export ${items.length} as PNG…`, run: () => a.exportPng("selection") }
+    ...(one ? [] : [{ label: "Group", cmd: "group", run: () => a.group(items) }]),
+    ...(a.inGroup(items) ? [{ label: "Ungroup", cmd: "ungroup", run: () => a.ungroup(items) }] : []),
+    { label: one ? "Export as PNG…" : `Export ${items.length} as PNG…`, cmd: "export-selection", run: () => a.exportPng("selection") }
   ];
   const g = target.group;
   const folder: MenuEntry[] = [
-    { label: `Select everything in “${g.name}”`, run: () => a.select(g.items) },
+    { label: `Select everything in “${g.name}”`, cmd: "select-folder", run: () => a.select(g.items) },
     { label: `Tidy “${g.name}” into rows`, disabled: g.mode === "auto", run: () => a.tidy(g) },
     { label: "Tidy and reset sizes", disabled: g.mode === "auto", run: () => a.tidy(g, true) }
   ];
@@ -209,43 +214,33 @@ export function itemMenu(a: MenuActions, target: ItemNode, items: ItemNode[]): M
 }
 
 function alignMenu(a: MenuActions): MenuEntry[] {
-  const al = (label: string, edge: AlignEdge): MenuEntry => ({ label, run: () => a.transform((xs) => alignItems(xs, edge)) });
-  const m = MOD(a.isMac);
-  const push = (label: string, dir: PushDir, key: string): MenuEntry => ({ label, hint: `${m}${key}`, run: () => a.transform((xs) => pushItems(xs, dir)) });
+  const al = (label: string, edge: AlignEdge): MenuEntry => ({ label, cmd: `align-${edge}`, run: () => a.transform((xs) => alignItems(xs, edge)) });
+  const push = (label: string, dir: PushDir): MenuEntry => ({ label, cmd: `push-${dir}`, run: () => a.transform((xs) => pushItems(xs, dir)) });
   return [
-    push("Push left", "left", "←"), push("Push right", "right", "→"), push("Push up", "up", "↑"), push("Push down", "down", "↓"),
+    push("Push left", "left"), push("Push right", "right"), push("Push up", "up"), push("Push down", "down"),
     "-",
     al("Align left edges", "left"), al("Align centers", "hcenter"), al("Align right edges", "right"),
     "-",
     al("Align top edges", "top"), al("Align middles", "vcenter"), al("Align bottom edges", "bottom"),
     "-",
-    { label: "Distribute horizontally", run: () => a.transform((xs) => distribute(xs, "x")) },
-    { label: "Distribute vertically", run: () => a.transform((xs) => distribute(xs, "y")) }
+    { label: "Distribute horizontally", cmd: "distribute-x", run: () => a.transform((xs) => distribute(xs, "x")) },
+    { label: "Distribute vertically", cmd: "distribute-y", run: () => a.transform((xs) => distribute(xs, "y")) }
   ];
 }
 
-/** PureRef's keys: ⌥⌘ (Ctrl+Alt) with a letter or an arrow, ⌘P for Optimal. */
-const alt = (mac: boolean, key: string) => (mac ? `⌥⌘${key}` : `Ctrl+Alt+${key}`);
-
+/** PureRef's keys (lib/keymap.ts): ⌥⌘ (Ctrl+Alt) with a letter or an arrow, ⌘P for Optimal. */
 export function arrangeMenu(a: MenuActions): MenuEntry[] {
-  const r = (label: string, mode: ArrangeMode, hint: string): MenuEntry => ({ label, hint, run: () => a.arrangeBy(mode) });
-  return [
-    r("Optimal", "optimal", `${MOD(a.isMac)}P`),
-    r("By name", "name", alt(a.isMac, "N")),
-    r("By path", "path", alt(a.isMac, "D")),
-    r("By order", "order", alt(a.isMac, "O")),
-    r("By addition", "addition", alt(a.isMac, "A")),
-    r("Randomly", "random", alt(a.isMac, "R"))
-  ];
+  const r = (label: string, mode: ArrangeMode): MenuEntry => ({ label, cmd: `arrange-${mode}`, run: () => a.arrangeBy(mode) });
+  return [r("Optimal", "optimal"), r("By name", "name"), r("By path", "path"), r("By order", "order"), r("By addition", "addition"), r("Randomly", "random")];
 }
 
 export function normalizeMenu(a: MenuActions): MenuEntry[] {
-  const n = (label: string, by: NormalizeBy, key?: string): MenuEntry => ({ label, hint: key && alt(a.isMac, key), run: () => a.normalize(by) });
+  const n = (label: string, by: NormalizeBy): MenuEntry => ({ label, cmd: `normalize-${by}`, run: () => a.normalize(by) });
   const from = (label: string, v: NormalizeFrom): MenuEntry => ({ label: `${label}${a.normalizeFrom === v ? "  ✓" : ""}`, run: () => a.setNormalizeFrom(v) });
   return [
     from("From first", "first"), from("Average", "average"),
     "-",
-    n("Height", "height", "←"), n("Width", "width", "→"), n("Size", "size", "↑"), n("Area", "area"), n("Scale", "scale", "↓")
+    n("Height", "height"), n("Width", "width"), n("Size", "size"), n("Area", "area"), n("Scale", "scale")
   ];
 }
 
@@ -263,7 +258,7 @@ export function groupMenu(a: MenuActions, g: GroupNode): MenuEntry[] {
   return [
     { label: "Fit folder", run: () => a.fitGroup(g) },
     { label: g.collapsed ? "Expand folder" : "Collapse folder", disabled: !g.items.length && !g.children.length, run: () => a.toggleCollapse(g) },
-    { label: "Select everything in it", disabled: !g.items.length, run: () => a.select(g.items) },
+    { label: g.children.length ? "Select everything in it, subfolders too" : "Select everything in it", disabled: !g.total, run: () => a.select(subtreeItems(a.board, g)) },
     { label: "Tidy into rows", disabled: g.mode === "auto" || !g.items.length, run: () => a.tidy(g) },
     { label: "Tidy and reset sizes", disabled: g.mode === "auto" || !g.items.length, run: () => a.tidy(g, true) },
     { label: "Arrange folder…", run: () => a.arrangeFolder(g) },
@@ -286,32 +281,33 @@ export function canvasMenu(a: MenuActions, at?: { x: number; y: number }): MenuE
   const all = a.board.drawItems;
   const anyCollapsed = a.board.drawGroups.some((g) => g.collapsed);
   return [
-    { label: "Add note here", hint: "N", run: () => a.addNote(at) },
-    { label: "Draw", hint: "D", run: a.draw },
-    { label: "Save view…", run: a.saveView },
+    { label: "Add note here", cmd: "add-note", run: () => a.addNote(at) },
+    { label: "Draw", cmd: "draw", run: a.draw },
+    { label: "Save view…", cmd: "save-view", run: a.saveView },
     "-",
-    { label: "Fit board", hint: `${MOD(a.isMac)}0`, run: a.fitBoard },
-    { label: "Select all", hint: `${MOD(a.isMac)}A`, disabled: !all.length, run: () => a.select(all) },
-    { label: "Arrange board…", disabled: !a.board.drawGroups.length, run: a.arrangeBoard },
+    { label: "Fit board", cmd: "fit", run: a.fitBoard },
+    { label: "Select all", cmd: "select-all", disabled: !all.length, run: () => a.select(all) },
+    { label: "Arrange board…", cmd: "arrange", disabled: !a.board.drawGroups.length, run: a.arrangeBoard },
+    { label: "Spacing…", cmd: "spacing", run: a.spacing },
     { label: "Arrange all images", disabled: !all.length, submenu: arrangeMenu(a) },
     { label: "Normalize all images", disabled: !all.length, submenu: normalizeMenu(a) },
-    { label: anyCollapsed ? "Expand all folders" : "Collapse all folders", run: () => a.collapseAll(!anyCollapsed) },
-    { label: a.canvasLocked ? "Unlock canvas" : "Lock canvas", hint: "⇧L", run: a.toggleCanvasLock },
+    { label: anyCollapsed ? "Expand all folders" : "Collapse all folders", cmd: anyCollapsed ? "expand-all" : "collapse-all", run: () => a.collapseAll(!anyCollapsed) },
+    { label: a.canvasLocked ? "Unlock canvas" : "Lock canvas", cmd: "lock-canvas", run: a.toggleCanvasLock },
     "-",
-    { label: a.grayAll ? "Show canvas in color" : "Grayscale canvas", hint: "⇧G", run: a.toggleGrayAll },
-    { label: "Pick a color", hint: "I", run: a.pickColor },
-    { label: a.playing ? "Pause GIFs and videos" : "Play GIFs and videos", hint: "K", run: a.togglePlay },
-    { label: a.onTop ? "Stop keeping on top" : "Keep on top of other apps", hint: `⇧${MOD(a.isMac)}T`, run: () => a.windowCommand("on-top") },
-    { label: a.compact ? "Leave compact mode" : "Compact reference mode", hint: `⇧${MOD(a.isMac)}M`, run: () => a.windowCommand("compact") },
+    { label: a.grayAll ? "Show canvas in color" : "Grayscale canvas", cmd: "gray-all", run: a.toggleGrayAll },
+    { label: "Pick a color", cmd: "pick-color", run: a.pickColor },
+    { label: a.playing ? "Pause GIFs and videos" : "Play GIFs and videos", cmd: "play", run: a.togglePlay },
+    { label: a.onTop ? "Stop keeping on top" : "Keep on top of other apps", cmd: "on-top", run: () => a.windowCommand("on-top") },
+    { label: a.compact ? "Leave compact mode" : "Compact reference mode", cmd: "compact", run: () => a.windowCommand("compact") },
     "-",
-    { label: "New folder…", run: () => a.newFolder({ path: "", name: a.board.rootName }) },
-    { label: "Import PureRef board…", run: () => a.importPureRef("") },
-    { label: "Show board folder", run: () => a.reveal("") },
-    { label: "Copy board link", disabled: !a.canLink, run: () => a.copyLink("") },
-    { label: "Rescan folder", hint: `${MOD(a.isMac)}R`, run: a.rescan },
+    { label: "New folder…", cmd: "new-folder", run: () => a.newFolder({ path: "", name: a.board.rootName }) },
+    { label: "Import PureRef board…", cmd: "import-pureref", run: () => a.importPureRef("") },
+    { label: "Show board folder", cmd: "reveal-root", run: () => a.reveal("") },
+    { label: "Copy board link", cmd: "copy-link", disabled: !a.canLink, run: () => a.copyLink("") },
+    { label: "Rescan folder", cmd: "reload", run: a.rescan },
     "-",
-    { label: "Export board as PNG…", disabled: !all.length, run: () => a.exportPng("board") },
-    { label: "New window", hint: `${MOD(a.isMac)}N`, run: a.newWindow }
+    { label: "Export board as PNG…", cmd: "export-board", disabled: !all.length, run: () => a.exportPng("board") },
+    { label: "New window", cmd: "new-window", run: a.newWindow }
   ];
 }
 

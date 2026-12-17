@@ -71,35 +71,34 @@ export class Overlay {
     const sx = (x: number) => (x - cam.x) * zoom;
     const sy = (y: number) => (y - cam.y) * zoom;
 
-    // Folder names sit in the strip above each frame. When that strip is too
-    // small to hold them, names become small tags just above the frame's
-    // corner; a tag that would cover one already placed is skipped.
-    const roomy = LABEL * zoom >= 18;
-    const placed: { x: number; y: number; w: number }[] = [];
+    // Folder names sit in the strip above each frame, at full size while the
+    // strip can hold them. Further out they shrink with the board, so they
+    // stay inside their strip and never cover pictures, and they hide once
+    // too small to read.
+    // Zoomed all the way out, top folders keep a small name in the gap
+    // above their frame (there's room between top folders) so the board can
+    // still be read; subfolder names come back as you zoom in.
+    const NAME_H = 22;
+    const fit = Math.min(1, (LABEL * zoom) / NAME_H);
     const seen = new Set<GroupNode>();
     for (const g of board.drawGroups) {
       if (g.hidden) continue;
       if (g.wx > vx1 || g.wy > vy1 || g.wx + g.w < vx0 || g.wy + g.h < vy0) continue;
+      if (fit < 0.5 && g.parent) continue;
+      const k = Math.max(fit, 0.6);
       const sw = g.w * zoom;
       // A folded folder keeps its name (and the button that opens it) longer.
-      if (g.collapsed ? sw < 40 : sw < (roomy ? 60 : 90) || g.h * zoom < 30) continue;
-      const inset = style === "bars" ? 10 : 2;
-      const x = Math.max(4, sx(g.wx) + (roomy ? inset : 4));
-      let y = Math.max(4, roomy && style === "bars" ? sy(g.wy) + (LABEL * zoom - 20) / 2 : sy(g.wy + LABEL) - 24);
-      // Names stick to the edge of the view while their group is partly off
-      // screen, but never run past the group's right or bottom edge.
+      if (g.collapsed ? sw < 40 : sw < 60 * k || g.h * zoom < 30 * k) continue;
+      const inset = (style === "bars" ? 10 : 2) * k;
+      const x = Math.max(4, sx(g.wx) + inset);
+      const strip = LABEL * zoom;
+      // Bars: centered in the bar. Otherwise: sitting on the frame's top edge.
+      let y = style === "bars" ? sy(g.wy) + (strip - NAME_H * k) / 2 : sy(g.wy) + strip - (NAME_H + 2) * k;
+      // Names stick to the top of the view while their folder is partly off
+      // screen, but never run past its bottom edge.
+      y = Math.max(4, y);
       const room = sx(g.wx + g.w) - x;
-      if (room < 40 || (y > sy(g.wy + g.h) - 24 && !g.collapsed)) continue;
-      const tagW = Math.min(room - 4, 16 + (g.name.length + 5) * 7);
-      const hits = (ty: number) => placed.some((r) => Math.abs(r.y - ty) < 24 && x < r.x + r.w && r.x < x + tagW);
-      if (!roomy && hits(y)) {
-        // A subfolder's tag would sit on its parent's: drop it just inside
-        // its own frame instead of hiding the name.
-        const inside = Math.max(y + 24, sy(g.wy + LABEL) + 2);
-        if (inside > sy(g.wy + g.h) - 24 || hits(inside)) continue;
-        y = inside;
-      }
-      placed.push({ x, y, w: tagW });
+      if (room < 40 * k || (y > sy(g.wy + g.h) - NAME_H * k && !g.collapsed)) continue;
       seen.add(g);
       let label = this.labels.get(g);
       if (!label) {
@@ -117,9 +116,8 @@ export class Overlay {
       label.classList.toggle("collapsed", !!g.collapsed);
       (label.lastChild as HTMLElement).setAttribute("aria-label", g.collapsed ? "Expand folder" : "Collapse folder");
       label.dataset.style = style;
-      label.style.transform = `translate(${x}px, ${y}px)`;
-      label.style.maxWidth = `${Math.max(0, Math.min(sw - inset * 2, room - inset))}px`;
-      label.classList.toggle("tag", !roomy);
+      label.style.transform = k < 1 ? `translate(${x}px, ${y}px) scale(${k})` : `translate(${x}px, ${y}px)`;
+      label.style.maxWidth = `${Math.max(0, Math.min(sw - inset * 2, room - inset) / k)}px`;
       label.classList.toggle("drop", g === dropTarget);
       label.hidden = false;
     }

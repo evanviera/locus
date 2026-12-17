@@ -1,4 +1,5 @@
-import { type ItemNode, GAP } from "./board.js";
+import type { ItemNode } from "./board";
+import { imageGap } from "./spacing.js";
 import { justify } from "./pack.js";
 
 // Arranging a selection (context menu). Each edits positions in place; the
@@ -35,7 +36,7 @@ export function arrangeInRows(items: ItemNode[]) {
   const area = ordered.reduce((a, it) => a + it.aspect * h * h, 0);
   const widest = Math.max(...ordered.map((it) => it.aspect * h));
   const width = Math.max(widest, Math.sqrt(area * 1.6));
-  const gap = Math.max(2, (h / 220) * GAP);
+  const gap = imageGap([h]);
   const rows = justify(ordered.map((it) => it.aspect), width, h, gap);
   ordered.forEach((it, i) => {
     const r = rows.boxes[i];
@@ -102,7 +103,8 @@ export function pushKey(key: string): PushDir | null {
 /**
  * Push the selection against one side, PureRef style (⌘/Ctrl + arrow): each
  * image slides toward that edge of the selection until it meets another
- * image in its path, leaving a small gap. Rows and columns pack tight.
+ * image in its path, leaving the image gap (lib/spacing.ts). Rows and
+ * columns pack tight.
  */
 export function pushItems(items: ItemNode[], dir: PushDir) {
   if (items.length < 2) return;
@@ -113,7 +115,7 @@ export function pushItems(items: ItemNode[], dir: PushDir) {
   const hi = (it: ItemNode) => (across ? (s > 0 ? it.maxX : -it.minX) : s > 0 ? it.maxY : -it.minY);
   const inPath = (a: ItemNode, b: ItemNode) =>
     across ? a.minY < b.maxY && b.minY < a.maxY : a.minX < b.maxX && b.minX < a.maxX;
-  const gap = Math.max(2, (median(items.map((it) => it.wh)) / 220) * GAP);
+  const gap = imageGap(items.map((it) => it.wh));
   const edge = Math.min(...items.map(lo));
   const placed: ItemNode[] = [];
   for (const it of [...items].sort((a, b) => lo(a) - lo(b))) {
