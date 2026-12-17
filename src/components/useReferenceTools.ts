@@ -1,4 +1,5 @@
 import { type RefObject, useEffect, useRef, useState } from "react";
+import { FOLDER_DRAG } from "./FolderTree.js";
 import type { Scene, SceneEvents } from "../canvas/scene";
 import type { Session } from "../lib/session";
 import { type ItemNode, groupAt, isFile } from "../lib/board.js";
@@ -88,6 +89,7 @@ export function useReferenceTools(sceneRef: RefObject<Scene | null>, hostRef: Re
     // Without a handler here the webview would open a dropped file as a page.
     const over = (e: DragEvent) => {
       e.preventDefault();
+      if (e.dataTransfer?.types.includes(FOLDER_DRAG)) return; // a sidebar row: FolderTree's own
       if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
       setCollecting(mightCollect(e.dataTransfer) && host.contains(e.target as Node));
     };
@@ -97,7 +99,7 @@ export function useReferenceTools(sceneRef: RefObject<Scene | null>, hostRef: Re
     const drop = (e: DragEvent) => {
       e.preventDefault();
       setCollecting(false);
-      if (!host.contains(e.target as Node)) return;
+      if (!host.contains(e.target as Node) || e.dataTransfer?.types.includes(FOLDER_DRAG)) return;
       void run(e.dataTransfer, at(e.clientX, e.clientY), "Dropped image");
     };
     const paste = (e: ClipboardEvent) => {

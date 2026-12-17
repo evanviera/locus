@@ -302,36 +302,12 @@ export class Session {
     return true;
   }
 
-  /** Move the files behind these images to the system Trash, after asking.
-   *  Locus can't take a file back out of the Trash, so this has no undo; the
-   *  dialog says where to find them. Returns how many went. */
-  async trashFiles(picked: ItemNode[]): Promise<number> {
-    const items = sourcesOf(this.board, picked);
-    if (!items.length) return 0;
-    const one = items.length === 1;
-    const sure = await this.ask({
-      title: one ? `Move “${items[0].img.name}” to the Trash?` : `Move ${items.length.toLocaleString()} files to the Trash?`,
-      body: `This deletes ${one ? "the file" : "the files"} from the board folder on disk, for everyone who shares it. You can get ${one ? "it" : "them"} back from the Trash, but not with Undo.`,
-      confirm: "Move to Trash"
-    });
-    if (!sure) return 0;
-    let gone: string[] = [];
-    try {
-      gone = await this.backend.trashFiles(items.map((it) => it.path));
-    } catch (e) {
-      this.onNotice(`Couldn't move ${one ? items[0].img.name : "the files"} to the Trash. ${String(e)}`);
-      return 0;
-    }
-    for (const p of gone) {
+  /** After files left the disk (Trash): drop their records and their duplicates. */
+  forgetFiles(paths: string[]) {
+    for (const p of paths) {
       this.tombstone(p);
-      // Duplicates of a file that's gone go with it.
       for (const node of this.board.instances.get(p) ?? []) if (node.inst) this.forgetInstance(node.inst);
     }
-    await this.flush();
-    await this.reload(true);
-    if (gone.length < items.length) this.onNotice(`Moved ${gone.length} of ${items.length} files to the Trash. The rest were no longer on disk.`);
-    else this.onNotice(`Moved ${one ? items[0].img.name : `${gone.length.toLocaleString()} files`} to the Trash.`);
-    return gone.length;
   }
 
   async createFolder(parent: { path: string }, name: string): Promise<string | null> {
@@ -397,8 +373,15 @@ export class Session {
     if (name && name !== it.img.name) await this.renameRecorded(it.path, name, false);
   }
 
-  async renameFolder(g: GroupNode) {
+  /** Rename a folder on disk. With `typed` (the sidebar's inline field) it
+   *  doesn't ask again: the person already typed the new name there. */
+  async renameFolder(g: GroupNode, typed?: string) {
     if (!g.path) return;
+    if (typed !== undefined) {
+      const name = typed.trim();
+      if (name && name !== g.name) await this.renameRecorded(g.path, name, true);
+      return;
+    }
     const name = await this.ask({
       title: `Rename the folder “${g.name}”`,
       body: "This renames the folder on disk. Everyone who shares this folder will see the change.",

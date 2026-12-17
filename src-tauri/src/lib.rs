@@ -199,6 +199,11 @@ fn trash_files(webview: Webview, state: State<AppState>, paths: Vec<String>) -> 
 }
 
 #[tauri::command]
+fn trash_folder(webview: Webview, state: State<AppState>, path: String) -> Result<(), String> {
+    fsops::trash_folder(&current_root(&state, &webview)?, &path)
+}
+
+#[tauri::command]
 fn import_files(webview: Webview, state: State<AppState>, sources: Vec<String>, to_folder: String) -> Result<Vec<String>, String> {
     fsops::import(&current_root(&state, &webview)?, &sources, &to_folder)
 }
@@ -566,6 +571,7 @@ pub fn run() {
             rename_path,
             move_folder,
             trash_files,
+            trash_folder,
             import_files,
             import_bytes,
             import_url,

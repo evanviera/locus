@@ -27,6 +27,8 @@ export interface Backend {
   moveFolder(path: string, toParent: string): Promise<string>;
   /** Move files to the system Trash; returns the paths that went. */
   trashFiles(paths: string[]): Promise<string[]>;
+  /** Move a folder and everything in it to the system Trash. */
+  trashFolder(path: string): Promise<void>;
   /** Save bytes (pasted or dropped in) as a new file; returns its path. */
   importBytes(toFolder: string, name: string, bytes: Uint8Array): Promise<string>;
   /** Download an image from the web into a folder; returns its path. */
@@ -79,6 +81,7 @@ async function tauriBackend(): Promise<Backend> {
     renamePath: (path, name) => invoke("rename_path", { path, name }),
     moveFolder: (path, toParent) => invoke("move_folder", { path, toParent }),
     trashFiles: (paths) => invoke("trash_files", { paths }),
+    trashFolder: (path) => invoke("trash_folder", { path }),
     importBytes: (toFolder, name, bytes) =>
       invoke("import_bytes", bytes, { headers: { "x-folder": encodeURIComponent(toFolder), "x-name": encodeURIComponent(name) } }),
     importUrl: (url, toFolder, name) => invoke("import_url", { url, toFolder, name: name ?? null }),

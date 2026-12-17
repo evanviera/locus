@@ -84,6 +84,8 @@ export interface MenuActions {
   setNormalizeFrom(v: NormalizeFrom): void;
   /** Move the files behind these images to the Trash (asks first). */
   trash(items: ItemNode[]): void;
+  /** Move a folder and everything in it to the Trash (asks first). */
+  trashFolder(g: GroupNode): void;
 }
 
 const MOD = (mac: boolean) => (mac ? "⌘" : "Ctrl+");
@@ -247,23 +249,33 @@ export function normalizeMenu(a: MenuActions): MenuEntry[] {
   ];
 }
 
-/** Right-click on a folder's name or frame. */
+/** Right-click on a folder's name or frame, or its row in the sidebar. The
+ *  board folder itself ("") can't be renamed, moved or trashed from here. */
 export function groupMenu(a: MenuActions, g: GroupNode): MenuEntry[] {
+  const up = g.parent ? (g.parent.path.includes("/") ? g.parent.path.slice(0, g.parent.path.lastIndexOf("/")) : "") : null;
+  const disk: MenuEntry[] = g.path
+    ? [
+        { label: "Rename folder…", run: () => a.renameFolder(g) },
+        ...(g.parent && up !== null ? [{ label: `Move out of “${g.parent.name}”`, run: () => a.moveFolder(g, up) }] : []),
+        { label: "Move folder to", submenu: folderTargets(a, g) }
+      ]
+    : [];
   return [
     { label: "Fit folder", run: () => a.fitGroup(g) },
     { label: g.collapsed ? "Expand folder" : "Collapse folder", disabled: !g.items.length && !g.children.length, run: () => a.toggleCollapse(g) },
-    { label: "Select everything in it", run: () => a.select(g.items) },
+    { label: "Select everything in it", disabled: !g.items.length, run: () => a.select(g.items) },
     { label: "Tidy into rows", disabled: g.mode === "auto" || !g.items.length, run: () => a.tidy(g) },
     { label: "Tidy and reset sizes", disabled: g.mode === "auto" || !g.items.length, run: () => a.tidy(g, true) },
     { label: "Arrange folder…", run: () => a.arrangeFolder(g) },
     "-",
     { label: finder(a.isMac), run: () => a.reveal(g.path) },
     { label: "Copy path", run: () => a.copyText(a.fullPath(g.path), "Path") },
-    { label: "Copy link", disabled: !a.canLink, run: () => a.copyLink(g.path) },
-    { label: "Rename folder…", disabled: !g.path, run: () => a.renameFolder(g) },
-    ...(g.parent ? [{ label: `Move out of “${g.parent.name}”`, run: () => a.moveFolder(g, g.parent!.path.includes("/") ? g.parent!.path.slice(0, g.parent!.path.lastIndexOf("/")) : "") }] : []),
-    { label: "Move folder to", disabled: !g.path, submenu: g.path ? folderTargets(a, g) : [] },
+    { label: g.path ? "Copy link" : "Copy board link", disabled: !a.canLink, run: () => a.copyLink(g.path) },
+    "-",
+    ...disk,
     { label: "New folder inside…", run: () => a.newFolder(g) },
+    { label: "Import PureRef board here…", run: () => a.importPureRef(g.path) },
+    ...(g.path ? [{ label: "Move folder to Trash…", run: () => a.trashFolder(g) }] : []),
     "-",
     { label: "Export folder as PNG…", disabled: (!g.items.length && !g.children.length) || !!g.collapsed, run: () => a.exportPng(g) }
   ];

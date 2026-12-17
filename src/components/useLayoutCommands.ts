@@ -6,6 +6,7 @@ import { type ArrangeMode, ARRANGE_MODES } from "../lib/arrangeBy.js";
 import { type NormalizeBy, type NormalizeFrom, NORMALIZE_BYS } from "../lib/normalize.js";
 import { removeFromCanvas } from "../lib/instances.js";
 import { prefs } from "../lib/prefs.js";
+import { trashFiles } from "../lib/trash.js";
 
 // PureRef's Arrange (⌘P, ⌥⌘N/D/O/A/R) and Normalize (⌥⌘ + arrows), with the
 // same keys (Ctrl / Ctrl+Alt on Windows), and Delete: duplicates leave the
@@ -50,7 +51,7 @@ export function useLayoutCommands(
       const n = removeFromCanvas(session, dupes);
       if (n && !own.length) notify({ text: `Removed ${n === 1 ? "a duplicate" : `${n} duplicates`} from the canvas.`, undo: () => void session.undo() });
     }
-    if (own.length) void session.trashFiles(own).then((n) => n && sceneRef.current?.select([]));
+    if (own.length) void trashFiles(session, own).then((n) => n && sceneRef.current?.select([]));
     else sceneRef.current?.select([]);
   };
 
