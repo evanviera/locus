@@ -6,6 +6,7 @@ import { isFile, layoutBoard, tidy } from "../lib/board.js";
 import { arrangeInRows, matchSizes } from "../lib/arrange.js";
 import type { Session } from "../lib/session";
 import { Scene, snapshot } from "../canvas/scene.js";
+import { transformEach } from "../canvas/layoutCommands.js";
 import { FOLDER_STYLES, type FolderStyle, type Theme, prefs } from "../lib/prefs.js";
 import { Toolbar } from "./Toolbar.js";
 import { Sidebar } from "./Sidebar.js";
@@ -33,7 +34,7 @@ import { trashFolder } from "../lib/trash.js";
 import { DrawBar } from "./DrawBar.js";
 import { useKeys } from "./useKeys.js";
 import { BY_ID } from "../lib/keymap.js";
-import { SpacingPanel } from "./SpacingPanel.js";
+import { usePreferences } from "./usePreferences.js";
 
 /** Show a folder (or the whole board) because a link asked to. */
 export interface FocusRequest {
@@ -77,7 +78,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
   const [cloudLeft, setCloudLeft] = useState(0);
   const [confirmReq, setConfirmReq] = useState<ConfirmRequest | null>(null);
   const [cloudPaused, setCloudPaused] = useState(false);
-  const [spacingOpen, setSpacingOpen] = useState(false);
+  const prefsWin = usePreferences(session);
   const showStats = new URLSearchParams(location.search).has("stats");
   const arrangeBoard = useArrange(session);
   const tools = useReferenceTools(sceneRef, hostRef, session, setNotice);
@@ -247,7 +248,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
     [backend]
   );
 
-  const arrange = () => sceneRef.current?.transformSelection(arrangeInRows);
+  const arrange = () => sceneRef.current && transformEach(sceneRef.current, arrangeInRows);
   const sameSize = () => sceneRef.current?.transformSelection(matchSizes);
 
   const tidyGroup = (g: GroupNode, resetSizes = false) => {
@@ -295,6 +296,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
       fitBoard: () => scene.fit(),
       select: (items) => scene.select(items),
       transform: (fn) => scene.transformSelection(fn),
+      transformEach: (fn) => transformEach(scene, fn),
       arrangeBy: layout.arrangeBy,
       normalize: layout.normalize,
       normalizeFrom: layout.normalizeFrom,
@@ -342,7 +344,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
       draw: () => drawingRef.current.setOn(true),
       playing: playbackRef.current.playing,
       togglePlay: () => playbackRef.current.toggle(),
-      spacing: () => setSpacingOpen(true)
+      spacing: () => prefsWin.command("spacing")
     };
   };
 
@@ -370,14 +372,13 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
       if (toolsRef.current.command(cmd)) return;
       if (layoutRef.current.command(cmd)) return;
       if (barRef.current.command(cmd)) return;
-      if (objsRef.current.command(cmd)) return;
+      if (objsRef.current.command(cmd) || prefsWin.command(cmd)) return;
       switch (cmd) {
         case "undo": return void session.undo();
         case "redo": return void session.redo();
         case "find": searchRef.current?.focus(); searchRef.current?.select(); return;
         case "select-all": return scene.select(scene.searching ? scene.found : session.board.drawItems);
         case "new-window": return void backend.newWindow();
-        case "spacing": return setSpacingOpen((v) => !v);
         case "fit": return scene.fit();
         case "sidebar": return setSidebar((s) => !s);
         case "reload": return void session.reload(true);
@@ -407,7 +408,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
     const down = (e: KeyboardEvent) => {
       const scene = sceneRef.current;
       const k = keysRef.current;
-      if (!scene || viewer || confirmReq || arrangeBoard.open || k.busy) return;
+      if (!scene || viewer || confirmReq || arrangeBoard.open || k.busy || prefsWin.open) return;
       if (k.sheet) return k.sheetKey(e);
       const typing = !!(e.target as HTMLElement)?.closest?.("input, textarea, select");
       if (!typing && (drawingRef.current.key(e) || tools.key(e) || objsRef.current.key(e))) return;
@@ -445,7 +446,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
       window.removeEventListener("keyup", up);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewer, runCommand, board, confirmReq, arrangeBoard.open, tools.picking, tools.compact, tools.grayAll, tools.onTop, keys.sheet, keys.busy]);
+  }, [viewer, runCommand, board, confirmReq, arrangeBoard.open, tools.picking, tools.compact, tools.grayAll, tools.onTop, keys.sheet, keys.busy, prefsWin.open]);
 
   const onQuery = (q: string) => {
     setQuery(q);
@@ -489,6 +490,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
         arranging={!!arrangeBoard.open}
         onTheme={onTheme}
         onToggleSidebar={() => setSidebar((s) => !s)}
+        onPreferences={() => prefsWin.command("preferences")}
         onClose={onClose}
       />}
       <div className="workspace">
@@ -576,9 +578,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
           onCancel={arrangeBoard.cancel}
         />
       )}
-      {spacingOpen && (
-        <SpacingPanel mac={isMac} onArrangeBoard={() => { setSpacingOpen(false); arrangeBoard.start(null); }} onClose={() => setSpacingOpen(false)} />
-      )}
+      {prefsWin.view({ a: actions(), theme, onTheme, folderStyle, onFolderStyle: setFolderStyle, sidebar, onSidebar: setSidebar, onShortcuts: () => runCommand("shortcuts") })}
       {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} onAssign={(cmd) => keys.record(cmd, "all")} />}
       {keys.overlay}
       {confirmReq && <ConfirmDialog req={confirmReq} onDone={() => setConfirmReq(null)} />}

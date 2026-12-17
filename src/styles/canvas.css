@@ -35,13 +35,25 @@
   display: flex;
   align-items: baseline;
   gap: var(--ui-space-4);
-  height: 20px;
+  height: calc(var(--folder-name-size, 13px) * 1.65);
   overflow: hidden;
   color: var(--ui-text-muted);
-  font-size: var(--ui-text-sm);
+  font-size: var(--folder-name-size, var(--ui-text-sm));
   font-weight: var(--ui-weight-medium);
+  line-height: calc(var(--folder-name-size, 13px) * 1.65);
   white-space: nowrap;
   transform-origin: 0 0;
+}
+
+/* Preferences › Folders: subfolder names have their own size. */
+.group-label.sub {
+  height: calc(var(--subfolder-name-size, 13px) * 1.65);
+  font-size: var(--subfolder-name-size, var(--ui-text-sm));
+  line-height: calc(var(--subfolder-name-size, 13px) * 1.65);
+}
+
+:root[data-hide-counts] .group-label .count {
+  display: none;
 }
 
 .group-label .name {
@@ -51,7 +63,7 @@
 
 .group-label .count {
   color: var(--ui-text-faint);
-  font-size: var(--ui-text-xs);
+  font-size: max(11px, 0.85em);
 }
 
 .sel,

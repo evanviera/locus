@@ -37,6 +37,8 @@ export interface MenuActions {
   select(items: ItemNode[]): void;
   /** Change the selection's layout as one undoable edit. */
   transform(fn: (items: ItemNode[]) => void): void;
+  /** The same, folder by folder: images are arranged within their own folder. */
+  transformEach(fn: (items: ItemNode[]) => void): void;
   arrange(): void;
   sameSize(): void;
   tidy(g: GroupNode, resetSizes?: boolean): void;
@@ -214,8 +216,8 @@ export function itemMenu(a: MenuActions, target: ItemNode, items: ItemNode[]): M
 }
 
 function alignMenu(a: MenuActions): MenuEntry[] {
-  const al = (label: string, edge: AlignEdge): MenuEntry => ({ label, cmd: `align-${edge}`, run: () => a.transform((xs) => alignItems(xs, edge)) });
-  const push = (label: string, dir: PushDir): MenuEntry => ({ label, cmd: `push-${dir}`, run: () => a.transform((xs) => pushItems(xs, dir)) });
+  const al = (label: string, edge: AlignEdge): MenuEntry => ({ label, cmd: `align-${edge}`, run: () => a.transformEach((xs) => alignItems(xs, edge)) });
+  const push = (label: string, dir: PushDir): MenuEntry => ({ label, cmd: `push-${dir}`, run: () => a.transformEach((xs) => pushItems(xs, dir)) });
   return [
     push("Push left", "left"), push("Push right", "right"), push("Push up", "up"), push("Push down", "down"),
     "-",
@@ -223,8 +225,8 @@ function alignMenu(a: MenuActions): MenuEntry[] {
     "-",
     al("Align top edges", "top"), al("Align middles", "vcenter"), al("Align bottom edges", "bottom"),
     "-",
-    { label: "Distribute horizontally", cmd: "distribute-x", run: () => a.transform((xs) => distribute(xs, "x")) },
-    { label: "Distribute vertically", cmd: "distribute-y", run: () => a.transform((xs) => distribute(xs, "y")) }
+    { label: "Distribute horizontally", cmd: "distribute-x", run: () => a.transformEach((xs) => distribute(xs, "x")) },
+    { label: "Distribute vertically", cmd: "distribute-y", run: () => a.transformEach((xs) => distribute(xs, "y")) }
   ];
 }
 

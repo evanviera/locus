@@ -18,8 +18,9 @@ import { cropRatio, validCrop } from "./crop.js";
 
 /** The folder name sits in this strip above the group's frame. Tall enough
  *  that names fit in it at working zoom; further out they shrink with the
- *  board (overlay.ts), so they never cover pictures. */
-export const LABEL = 60;
+ *  board (overlay.ts), so they never cover pictures. Personal: Preferences
+ *  › Folders sets it (lib/display.ts); importers see the new value. */
+export let LABEL = 60;
 /** Defaults for a group's padding (frame to images) and gap between images. */
 export const PAD = 16;
 export const GAP = 10;
@@ -127,7 +128,12 @@ export interface GroupNode {
 }
 
 /** Height of a collapsed folder: its name strip and a thin frame. */
-export const COLLAPSED_H = LABEL + 28;
+export let COLLAPSED_H = LABEL + 28;
+
+export function setLabelHeight(h: number) {
+  LABEL = h;
+  COLLAPSED_H = h + 28;
+}
 
 export interface Board {
   rootName: string;

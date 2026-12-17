@@ -24,6 +24,7 @@ interface Props {
   onTheme(t: Theme): void;
   onFolderStyle(s: FolderStyle): void;
   onToggleSidebar(): void;
+  onPreferences(): void;
   onClose(): void;
 }
 
@@ -86,6 +87,13 @@ export function Toolbar(p: Props) {
           </option>
         ))}
       </select>
+      <button className="icon-btn" onClick={p.onPreferences} title="Preferences" aria-label="Preferences">
+        <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+          <path d="M2 4.5h7M12 4.5h2M2 11.5h2M7 11.5h7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+          <circle cx="10.5" cy="4.5" r="1.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+          <circle cx="5.5" cy="11.5" r="1.5" fill="none" stroke="currentColor" strokeWidth="1.5" />
+        </svg>
+      </button>
       <button className="btn ghost" onClick={p.onClose} title="Close board">
         Close
       </button>

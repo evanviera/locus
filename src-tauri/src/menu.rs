@@ -48,6 +48,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &sep(app)?,
             &item(app, "locus:check-updates", "Check for Updates…", None)?,
             &sep(app)?,
+            &item(app, "locus:preferences", "Preferences…", Some("CmdOrCtrl+,"))?,
+            &sep(app)?,
             &PredefinedMenuItem::services(app, None)?,
             &sep(app)?,
             &PredefinedMenuItem::hide(app, None)?,

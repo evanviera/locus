@@ -1,0 +1,136 @@
+/* Locus › Preferences… (⌘,): a section list on the left, one page on the right. */
+.dialog.preferences {
+  grid-template-columns: 180px 1fr;
+  grid-template-rows: 1fr auto;
+  gap: 0;
+  width: min(760px, calc(100vw - 32px));
+  min-width: min(560px, calc(100vw - 32px));
+  max-width: calc(100vw - 32px);
+  height: min(620px, calc(100vh - 48px));
+  min-height: 360px;
+  max-height: calc(100vh - 48px);
+  padding: 0;
+  overflow: hidden;
+  /* Drag the corner to resize. */
+  resize: both;
+}
+
+.pref-nav {
+  grid-row: 1 / 3;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: var(--ui-space-6) var(--ui-space-4);
+  background: var(--ui-surface-1);
+  border-right: 1px solid var(--ui-border-soft);
+}
+
+.pref-nav h2 {
+  margin: 0 var(--ui-space-3) var(--ui-space-4);
+}
+
+.pref-nav .spacer {
+  flex: 1;
+}
+
+.pref-tab {
+  height: var(--ui-size-control-sm);
+  padding: 0 var(--ui-space-3);
+  color: var(--ui-text-muted);
+  font: inherit;
+  font-size: var(--ui-text-base);
+  text-align: left;
+  background: none;
+  border: 0;
+  border-radius: var(--ui-radius-sm);
+  cursor: pointer;
+}
+
+.pref-tab:hover {
+  color: var(--ui-text);
+  background: var(--ui-surface-hover);
+}
+
+.pref-tab.active {
+  color: var(--ui-text-strong);
+  background: var(--ui-surface-hover);
+}
+
+.pref-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-2);
+  min-height: 0;
+  padding: var(--ui-space-6) var(--ui-space-7);
+  overflow-y: auto;
+}
+
+.pref-page h3 {
+  margin: 0 0 var(--ui-space-3);
+  color: var(--ui-text);
+  font-size: var(--ui-text-base);
+  font-weight: var(--ui-weight-semibold);
+}
+
+.pref-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(180px, 46%);
+  align-items: center;
+  gap: var(--ui-space-5);
+  padding: var(--ui-space-3) 0;
+  border-bottom: 1px solid var(--ui-border-soft);
+}
+
+.pref-label {
+  display: grid;
+  gap: 2px;
+  color: var(--ui-text);
+  font-size: var(--ui-text-base);
+}
+
+.pref-label small {
+  color: var(--ui-text-faint);
+  font-size: var(--ui-text-xs);
+  line-height: var(--ui-leading-ui);
+}
+
+.pref-control {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.pref-control .select,
+.pref-control .segmented {
+  width: 100%;
+}
+
+.pref-check {
+  width: 16px;
+  height: 16px;
+  accent-color: var(--ui-accent);
+}
+
+.pref-slider {
+  display: grid;
+  grid-template-columns: 1fr 52px;
+  align-items: center;
+  gap: var(--ui-space-3);
+  width: 100%;
+}
+
+.pref-slider input {
+  width: 100%;
+  accent-color: var(--ui-accent);
+}
+
+.dialog .pref-note {
+  margin: var(--ui-space-3) 0 0;
+  color: var(--ui-text-faint);
+  font-size: var(--ui-text-xs);
+}
+
+.pref-done {
+  grid-column: 2;
+  justify-self: end;
+  margin: 0 var(--ui-space-7) var(--ui-space-6);
+}

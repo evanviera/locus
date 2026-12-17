@@ -1,6 +1,7 @@
 import type { GroupNode } from "../lib/board";
 import { groupAt, headerAt, itemAt } from "../lib/board.js";
 import { subtreeItems } from "../lib/tree.js";
+import { display } from "../lib/display.js";
 import { onDown, onMove, onUp } from "./drag.js";
 import type { Scene } from "./scene";
 
@@ -52,9 +53,12 @@ function onWheel(s: Scene, e: WheelEvent) {
   const dx = e.deltaX * lineScale;
   const dy = e.deltaY * lineScale;
   // Pinch arrives as ctrl+wheel; a mouse wheel sends large vertical steps only.
+  // Preferences › Canvas can make scrolling always zoom or always pan.
+  const pref = display();
   const mouseWheel = e.deltaMode === 1 || (dx === 0 && Math.abs(dy) >= 40 && Number.isInteger(dy));
-  if (e.ctrlKey || e.metaKey || mouseWheel) {
-    s.zoomAt(p.x, p.y, Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.0022)));
+  const zoom = pref.wheel === "zoom" ? true : pref.wheel === "pan" ? false : mouseWheel;
+  if (e.ctrlKey || e.metaKey || zoom) {
+    s.zoomAt(p.x, p.y, Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.0022) * pref.zoomSpeed));
   } else {
     s.cam.x += dx / s.cam.zoom;
     s.cam.y += dy / s.cam.zoom;
@@ -73,7 +77,7 @@ function onDouble(s: Scene, e: MouseEvent) {
   const g = s.labelGroup(e.target) ?? (s.real(itemAt(view, w.x, w.y)) ? null : s.real(headerAt(view, w.x, w.y)));
   if (g) return selectFolder(s, g, e.shiftKey || e.metaKey);
   const it = s.real(itemAt(view, w.x, w.y));
-  if (it) return it.kind === "file" ? s.events.openFile(it) : s.toggleZoom(it);
+  if (it) return it.kind === "file" ? s.events.openFile(it) : display().doubleClick === "view" ? s.events.openViewer(it) : s.toggleZoom(it);
 }
 
 function selectFolder(s: Scene, g: GroupNode, add: boolean) {
