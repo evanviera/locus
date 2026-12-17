@@ -1,4 +1,6 @@
+import type { GroupNode } from "../lib/board";
 import { groupAt, headerAt, itemAt } from "../lib/board.js";
+import { subtreeItems } from "../lib/tree.js";
 import { onDown, onMove, onUp } from "./drag.js";
 import type { Scene } from "./scene";
 
@@ -66,11 +68,17 @@ function onDouble(s: Scene, e: MouseEvent) {
   const p = s.local(e);
   const w = s.toWorld(p.x, p.y);
   const view = s.view!;
-  const labelled = s.labelGroup(e.target);
-  if (labelled) return s.fitGroup(labelled);
+  // A folder (its name or the top of its frame): select everything in it,
+  // subfolders too. Shift or ⌘ adds to the selection.
+  const g = s.labelGroup(e.target) ?? (s.real(itemAt(view, w.x, w.y)) ? null : s.real(headerAt(view, w.x, w.y)));
+  if (g) return selectFolder(s, g, e.shiftKey || e.metaKey);
   const it = s.real(itemAt(view, w.x, w.y));
   if (it) return it.kind === "file" ? s.events.openFile(it) : s.toggleZoom(it);
-  const g = s.real(headerAt(view, w.x, w.y));
-  if (g) s.fitGroup(g);
+}
+
+function selectFolder(s: Scene, g: GroupNode, add: boolean) {
+  if (s.search) return s.fitGroup(g);
+  const items = subtreeItems(s.board!, g);
+  s.select(add ? [...s.selection, ...items] : items);
 }
 

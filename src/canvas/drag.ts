@@ -5,6 +5,7 @@ import { type Snapshot, applySnapshot, beforeEdit, snapshot } from "./edits.js";
 import { type Rect, anchorFor, dropTargetAt, folderDropAt } from "./picking.js";
 import type { Scene } from "./scene";
 import { type SnapTargets, snapBox, snapTargets } from "./snap.js";
+import { spacing } from "../lib/spacing.js";
 import { selectionBounds } from "./overlay.js";
 import { descendants } from "../lib/tree.js";
 
@@ -231,9 +232,10 @@ export function onMove(s: Scene, e: PointerEvent) {
       let sdx = dx;
       let sdy = dy;
       s.guides = { x: [], y: [] };
-      if (!(e.metaKey || e.ctrlKey) && d.box0) {
+      const sp = spacing();
+      if (sp.snap && !(e.metaKey || e.ctrlKey) && d.box0) {
         const b = d.box0;
-        const hit = snapBox(d.snap, { x0: b.x0 + dx, y0: b.y0 + dy, x1: b.x1 + dx, y1: b.y1 + dy }, 6 / s.cam.zoom);
+        const hit = snapBox(d.snap, { x0: b.x0 + dx, y0: b.y0 + dy, x1: b.x1 + dx, y1: b.y1 + dy }, sp.snapDistance / s.cam.zoom);
         sdx += hit.dx;
         sdy += hit.dy;
         s.guides = { x: hit.gx, y: hit.gy };

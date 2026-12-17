@@ -1,8 +1,11 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { hintFor } from "../lib/keymap.js";
 
 export interface MenuItem {
   label: string;
   hint?: string;
+  /** The keymap command this item is (its key shows as the hint; right-click it to change the key). */
+  cmd?: string;
   run?(): void;
   disabled?: boolean;
   /** Opens to the side on hover or click (e.g. "Move to"). */
@@ -16,7 +19,11 @@ interface Props {
   y: number;
   items: MenuEntry[];
   onClose(): void;
+  /** Right-click on an item that is a command: give it a key. */
+  onAssign?(cmd: string): void;
 }
+
+const isMac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 
 /** Keep a menu on screen: flip left/up when it would run off the edge. */
 function useFit(ref: React.RefObject<HTMLDivElement | null>, x: number, y: number, flipFrom?: number) {
@@ -36,7 +43,7 @@ function useFit(ref: React.RefObject<HTMLDivElement | null>, x: number, y: numbe
   return { pos, scrolls };
 }
 
-function Panel({ x, y, items, onClose, flipFrom, nested }: Props & { flipFrom?: number; nested?: boolean }) {
+function Panel({ x, y, items, onClose, onAssign, flipFrom, nested }: Props & { flipFrom?: number; nested?: boolean }) {
   const ref = useRef<HTMLDivElement>(null);
   const { pos, scrolls } = useFit(ref, x, y, flipFrom);
   const [open, setOpen] = useState<{ index: number; x: number; y: number; flip: number } | null>(null);
@@ -65,21 +72,36 @@ function Panel({ x, y, items, onClose, flipFrom, nested }: Props & { flipFrom?: 
                 onClose();
                 m.run?.();
               }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                if (!m.cmd || !onAssign) return;
+                onClose();
+                onAssign(m.cmd);
+              }}
+              title={m.cmd && onAssign ? "Right-click to change its shortcut" : undefined}
             >
               <span>{m.label}</span>
-              {m.submenu ? <span className="menu-arrow" aria-hidden="true">›</span> : m.hint && <kbd>{m.hint}</kbd>}
+              {(() => {
+                const hint = (m.cmd && hintFor(m.cmd, isMac)) || m.hint;
+                return (
+                  <span className="menu-end">
+                    {hint && <kbd>{hint}</kbd>}
+                    {m.submenu && <span className="menu-arrow" aria-hidden="true">›</span>}
+                  </span>
+                );
+              })()}
             </button>
           )
         )}
       </div>
       {sub && sub !== "-" && sub.submenu && (
-        <Panel x={open.x} y={open.y} flipFrom={open.flip} items={sub.submenu} onClose={onClose} nested />
+        <Panel x={open.x} y={open.y} flipFrom={open.flip} items={sub.submenu} onClose={onClose} onAssign={onAssign} nested />
       )}
     </>
   );
 }
 
-export function ContextMenu({ x, y, items, onClose }: Props) {
+export function ContextMenu({ x, y, items, onClose, onAssign }: Props) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const close = (e: Event) => {
@@ -95,7 +117,7 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
   }, [onClose]);
   return (
     <div ref={ref} className="menu-layer">
-      <Panel x={x} y={y} items={items} onClose={onClose} />
+      <Panel x={x} y={y} items={items} onClose={onClose} onAssign={onAssign} />
     </div>
   );
 }

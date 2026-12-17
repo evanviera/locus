@@ -323,6 +323,12 @@ async fn save_export(request: tauri::ipc::Request<'_>) -> Result<Option<String>,
     .await?
 }
 
+/// The person's own keyboard shortcuts, for the menu bar.
+#[tauri::command]
+fn set_menu_keys(app: AppHandle, keys: std::collections::HashMap<String, Option<String>>) {
+    menu::set_keys(&app, &keys);
+}
+
 /// Open another window, on a board folder or the start screen.
 #[tauri::command]
 fn new_window(app: AppHandle, state: State<AppState>, root: Option<String>) -> Result<(), String> {
@@ -585,6 +591,7 @@ pub fn run() {
             restart_app,
             save_export,
             new_window,
+            set_menu_keys,
             take_link
         ])
         .run(tauri::generate_context!())

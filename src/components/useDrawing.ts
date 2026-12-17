@@ -5,6 +5,7 @@ import type { DrawingRec } from "../types";
 import { type DrawMode, MarkLayer } from "../canvas/marks.js";
 import { MARK_COLORS, MARK_WIDTHS } from "../lib/drawing.js";
 import { newObjectId } from "../lib/objects.js";
+import { comboOf, commandFor } from "../lib/keymap.js";
 
 // Drawing and markup. D (or the Draw button) turns drawing on; the draw bar
 // picks the tool, color and thickness; Esc or D again turns it off. Marks are
@@ -72,15 +73,11 @@ export function useDrawing(session: Session, alsoRefresh: MutableRefObject<() =>
 
   const set = (p: Partial<typeof style>) => setStyle((s) => ({ ...s, ...p }));
 
-  /** Keys while drawing (outside text fields). True if handled. */
+  /** Keys while drawing (outside text fields). True if handled. The draw
+   *  key itself (D) turns drawing on through the keymap. */
   const key = (e: KeyboardEvent): boolean => {
-    if (e.metaKey || e.ctrlKey || e.altKey) return false;
-    if (e.key === "d" || e.key === "D") {
-      setOn((v) => !v);
-      return true;
-    }
-    if (!on) return false;
-    if (e.key === "Escape") {
+    if (!on || e.metaKey || e.ctrlKey || e.altKey) return false;
+    if (e.key === "Escape" || commandFor(comboOf(e) ?? "") === "draw") {
       setOn(false);
       return true;
     }

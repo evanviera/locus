@@ -220,6 +220,7 @@ export function mockBackend(): Backend {
       return name;
     },
     dragOut: async () => false,
+    setMenuKeys: async () => {},
     newWindow: async (root) => void window.open(`${location.pathname}${root ? `?open=${encodeURIComponent(root)}` : ""}`, "_blank"),
     async moveImage(from, toFolder, copy) {
       const img = byPath(from);

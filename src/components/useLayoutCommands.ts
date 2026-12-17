@@ -9,14 +9,8 @@ import { prefs } from "../lib/prefs.js";
 import { trashFiles } from "../lib/trash.js";
 
 // PureRef's Arrange (⌘P, ⌥⌘N/D/O/A/R) and Normalize (⌥⌘ + arrows), with the
-// same keys (Ctrl / Ctrl+Alt on Windows), and Delete: duplicates leave the
-// canvas, files go to the Trash after asking.
-
-/** ⌥⌘ + key → command. Letters by physical key: ⌥ changes `e.key` on a Mac. */
-const ALT_KEYS: Record<string, string> = {
-  KeyN: "arrange-name", KeyD: "arrange-path", KeyO: "arrange-order", KeyA: "arrange-addition", KeyR: "arrange-random",
-  ArrowLeft: "normalize-height", ArrowRight: "normalize-width", ArrowUp: "normalize-size", ArrowDown: "normalize-scale"
-};
+// same keys (Ctrl / Ctrl+Alt on Windows; lib/keymap.ts), and Delete:
+// duplicates leave the canvas, files go to the Trash after asking.
 
 export function useLayoutCommands(
   sceneRef: React.RefObject<Scene | null>,
@@ -66,17 +60,5 @@ export function useLayoutCommands(
     return false;
   };
 
-  /** Keys on the canvas (not while typing). True if handled. */
-  const key = (e: KeyboardEvent): boolean => {
-    const mod = e.metaKey || e.ctrlKey;
-    let cmd: string | null = null;
-    if (mod && e.altKey && !e.shiftKey) cmd = ALT_KEYS[e.code] ?? null;
-    else if (mod && !e.altKey && !e.shiftKey && e.code === "KeyP") cmd = "arrange-optimal";
-    else if (!mod && !e.altKey && (e.key === "Delete" || e.key === "Backspace")) cmd = "delete";
-    if (!cmd) return false;
-    e.preventDefault();
-    return command(cmd);
-  };
-
-  return { arrangeBy, normalize, normalizeFrom: from, setNormalizeFrom, remove, command, key };
+  return { arrangeBy, normalize, normalizeFrom: from, setNormalizeFrom, remove, command };
 }

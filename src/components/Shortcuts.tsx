@@ -1,94 +1,93 @@
-// Help › Keyboard Shortcuts (or ?): every key on the canvas in one sheet.
-// Single-letter keys can't live in the menu bar (they'd fire while typing in
-// the search box), so this is where they're written down.
+import { useEffect, useState } from "react";
+import { COMMANDS, SECTIONS, anyChanged, fixedKeys, isChanged, keysFor, onKeysChanged, resetKeys, showCombo } from "../lib/keymap.js";
 
-type Row = [keys: string, what: string];
+// Help › Keyboard Shortcuts (or ?): every command and its keys, and where to
+// change them. Click a key to change it, + to add one. Single-letter keys
+// can't live in the menu bar (they'd fire while typing in the search box), so
+// this is where they're written down.
 
-function sections(mac: boolean): [string, Row[]][] {
-  const m = mac ? "⌘" : "Ctrl+";
-  const am = mac ? "⌥⌘" : "Ctrl+Alt+";
-  const sm = mac ? "⇧⌘" : "Ctrl+Shift+";
-  return [
-    ["Moving around", [
-      ["Space + drag", "Pan"],
-      [mac ? "Scroll, pinch, ⌘ + scroll" : "Scroll, Ctrl + scroll", "Pan and zoom"],
-      ["= and −", "Zoom in and out"],
-      ["F", "Fit the selection (or the board)"],
-      [`${m}0`, "Fit the board"],
-      ["Double-click", "Zoom to an image (again to go back)"],
-      ["Esc", "Back out: zoom, search, selection"],
-      [`/ or ${m}F`, "Find by name"],
-      [`${m}1 – ${m}9`, "Saved views"]
-    ]],
-    ["Images", [
-      ["Enter", "View full size, or open a file"],
-      ["C", "Crop"],
-      ["G", "Grayscale"],
-      ["H and V", "Flip horizontal and vertical"],
-      ["R", "Reset rotation and flip"],
-      ["] and [", "Bring to front, send to back"],
-      ["L", "Lock in place"],
-      ["I", "Pick a color"],
-      [`${m}D`, "Duplicate on the canvas"],
-      [`${m}C`, "Copy the image"],
-      [mac ? "⌫" : "Delete", "Remove a duplicate, or move files to the Trash"]
-    ]],
-    ["Arrange", [
-      [`${m}P`, "Arrange optimally"],
-      [`${am}N, D, O, A, R`, "Arrange by name, path, order, addition, randomly"],
-      [`${am}← → ↑ ↓`, "Normalize height, width, size, scale"],
-      [`${m}← → ↑ ↓`, "Push the selection against that side"],
-      ["A", "Tidy the selection into rows"],
-      [`${m}G and ${sm}G`, "Group and ungroup"]
-    ]],
-    ["Board", [
-      ["D", "Draw"],
-      ["N", "Add a note"],
-      ["K", "Play or pause GIFs and videos"],
-      ["⇧G", "Grayscale the whole canvas"],
-      ["⇧L", "Lock the canvas"],
-      [`${m}Z and ${sm}Z`, "Undo and redo"],
-      [`${sm}N`, "New folder"],
-      [`${m}R`, "Rescan the folder"],
-      [`${m}\\`, "Show or hide the sidebar"],
-      ["Double-click or F2", "Rename a folder in the sidebar"],
-      ["Drag onto a folder", "Move a folder in the sidebar"]
-    ]],
-    ["Window", [
-      [`${m}N`, "New window"],
-      [`${m}O`, "Open a folder"],
-      [`${sm}T`, "Keep on top of other apps"],
-      [`${sm}M`, "Compact reference mode"],
-      [`${sm}F`, "Fit the window to the selection"],
-      ["?", "This list"]
-    ]]
-  ];
+interface Props {
+  mac: boolean;
+  onEdit(id: string, replace?: string): void;
+  onClose(): void;
 }
 
-export function Shortcuts({ mac, onClose }: { mac: boolean; onClose(): void }) {
+export function Shortcuts({ mac, onEdit, onClose }: Props) {
+  const [, bump] = useState(0);
+  const [q, setQ] = useState("");
+  useEffect(() => onKeysChanged(() => bump((n) => n + 1)), []);
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const hit = (text: string) => words.every((w) => text.toLowerCase().includes(w));
+  const fixed = fixedKeys(mac);
+
   return (
     <div className="dialog-scrim" onPointerDown={(e) => e.target === e.currentTarget && onClose()}>
       <div className="dialog shortcuts" role="dialog" aria-modal="true" aria-labelledby="shortcuts-title" data-testid="shortcuts">
         <div className="shortcuts-head">
           <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+          <input
+            className="shortcuts-filter"
+            type="search"
+            placeholder="Filter"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            aria-label="Filter shortcuts"
+          />
+          {anyChanged() && (
+            <button className="btn ghost" onClick={() => resetKeys()}>
+              Reset all
+            </button>
+          )}
           <button className="btn ghost" onClick={onClose} autoFocus>
             Done
           </button>
         </div>
+        <p className="shortcuts-tip">
+          Click a key to change it. You can also right-click an item in a right-click menu to give it a key.
+        </p>
         <div className="shortcuts-grid">
-          {sections(mac).map(([title, rows]) => (
-            <section key={title}>
-              <h3>{title}</h3>
-              <dl>
-                {rows.map(([keys, what]) => (
-                  <div key={what}>
-                    <dt>{keys}</dt>
-                    <dd>{what}</dd>
-                  </div>
-                ))}
-              </dl>
-            </section>
-          ))}
+          {SECTIONS.map((section) => {
+            const rows = COMMANDS.filter((d) => d.section === section && (hit(d.label) || keysFor(d.id).some((k) => hit(showCombo(k, mac)))));
+            const more = fixed.filter(([s, keys, what]) => s === section && (hit(what) || hit(keys)));
+            if (!rows.length && !more.length) return null;
+            return (
+              <section key={section}>
+                <h3>{section}</h3>
+                <dl>
+                  {rows.map((d) => (
+                    <div key={d.id} data-command={d.id}>
+                      <dt>
+                        {keysFor(d.id).map((k) => (
+                          <button key={k} className="key-chip" onClick={() => onEdit(d.id, k)} title="Change this key">
+                            {showCombo(k, mac)}
+                          </button>
+                        ))}
+                        <button className="key-chip add" onClick={() => onEdit(d.id)} aria-label={`Add a key for ${d.label}`} title="Add a key">
+                          +
+                        </button>
+                      </dt>
+                      <dd>
+                        {d.label}
+                        {isChanged(d.id) && (
+                          <button className="key-reset" onClick={() => resetKeys(d.id)} title="Back to the default key">
+                            Reset
+                          </button>
+                        )}
+                      </dd>
+                    </div>
+                  ))}
+                  {more.map(([, keys, what]) => (
+                    <div key={what}>
+                      <dt>
+                        <span className="key-fixed">{keys}</span>
+                      </dt>
+                      <dd>{what}</dd>
+                    </div>
+                  ))}
+                </dl>
+              </section>
+            );
+          })}
         </div>
       </div>
     </div>

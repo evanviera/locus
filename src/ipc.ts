@@ -55,6 +55,8 @@ export interface Backend {
   dragOut(paths: string[], icon: string): Promise<boolean>;
   /** Open another window (on a board folder, or the start screen). */
   newWindow(root?: string): Promise<void>;
+  /** The person's own keyboard shortcuts, for the menu bar (id → accelerator or null). */
+  setMenuKeys(keys: Record<string, string | null>): Promise<void>;
   /** The board link that launched the app, if this window should show it. */
   takeLink(): Promise<LinkTarget | null>;
   /** "open-link" payloads are LinkTarget JSON. */
@@ -101,6 +103,7 @@ async function tauriBackend(): Promise<Backend> {
       return true;
     },
     newWindow: (root) => invoke("new_window", { root: root ?? null }),
+    setMenuKeys: (keys) => invoke("set_menu_keys", { keys }),
     takeLink: () => invoke("take_link"),
     async loadThumb(path, tier) {
       const res = await fetch(url(path, tier));

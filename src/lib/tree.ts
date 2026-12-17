@@ -1,4 +1,4 @@
-import type { Board, GroupNode } from "./board";
+import type { Board, GroupNode, ItemNode } from "./board";
 import { COLLAPSED_H, GROUP_GAP, LABEL, ROW_H, ownBounds } from "./board.js";
 import { shelf, skyline } from "./pack.js";
 
@@ -37,6 +37,12 @@ export function linkTree(order: GroupNode[]) {
 }
 
 /** Every folder inside this one, at any depth (parents before children). */
+/** Everything on the canvas in a folder and its subfolders (not what a collapsed folder hides). */
+export function subtreeItems(board: Board, g: GroupNode): ItemNode[] {
+  const inside = new Set([g, ...descendants(g)]);
+  return board.drawItems.filter((it) => inside.has(it.group));
+}
+
 export function descendants(g: GroupNode): GroupNode[] {
   const out: GroupNode[] = [];
   const walk = (n: GroupNode) => {

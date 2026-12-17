@@ -1,5 +1,5 @@
 use tauri::{
-    menu::{AboutMetadataBuilder, Menu, MenuItem, MenuItemBuilder, PredefinedMenuItem, Submenu},
+    menu::{AboutMetadataBuilder, Menu, MenuItem, MenuItemBuilder, MenuItemKind, PredefinedMenuItem, Submenu},
     AppHandle, Emitter, Manager,
 };
 
@@ -73,6 +73,8 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &item(app, "locus:close-board", "Close Board", None)?,
             &sep(app)?,
             &item(app, "locus:new-folder", "New Folder…", Some("CmdOrCtrl+Shift+N"))?,
+            &item(app, "locus:move-to", "Move to Folder…", None)?,
+            &item(app, "locus:copy-to", "Copy to Folder…", None)?,
             &item(app, "locus:into-new-folder", "Put Selection in New Folder…", None)?,
             &item(app, "locus:rename", "Rename…", None)?,
             &item(app, "locus:delete", "Move to Trash…", None)?,
@@ -98,6 +100,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         &[
             &item(app, "locus:undo", "Undo", Some("CmdOrCtrl+Z"))?,
             &item(app, "locus:redo", "Redo", Some("CmdOrCtrl+Shift+Z"))?,
+            &item(app, "locus:repeat", "Repeat Last Action", None)?,
             &sep(app)?,
             &PredefinedMenuItem::cut(app, None)?,
             &PredefinedMenuItem::copy(app, None)?,
@@ -224,6 +227,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
             &item(app, "locus:ungroup", "Ungroup", Some("CmdOrCtrl+Shift+G"))?,
             &sep(app)?,
             &item(app, "locus:arrange", "Arrange Board…", None)?,
+            &item(app, "locus:spacing", "Spacing…", None)?,
         ],
     )?;
 
@@ -298,6 +302,32 @@ pub fn forward(app: &AppHandle, id: &str) {
         }
         None => {
             let _ = app.emit("menu", cmd.to_string());
+        }
+    }
+}
+
+/// The person's own keyboard shortcuts (Help › Keyboard Shortcuts): command id
+/// (without "locus:") → accelerator, or None to take the key off the item.
+/// Ids the menu bar doesn't have are ignored, and so is a key it can't show.
+pub fn set_keys(app: &AppHandle, keys: &std::collections::HashMap<String, Option<String>>) {
+    fn walk(kind: &MenuItemKind<tauri::Wry>, keys: &std::collections::HashMap<String, Option<String>>) {
+        match kind {
+            MenuItemKind::MenuItem(i) => {
+                if let Some(accel) = i.id().as_ref().strip_prefix("locus:").and_then(|cmd| keys.get(cmd)) {
+                    let _ = i.set_accelerator(accel.as_deref());
+                }
+            }
+            MenuItemKind::Submenu(s) => {
+                for k in s.items().unwrap_or_default() {
+                    walk(&k, keys);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(menu) = app.menu() {
+        for k in menu.items().unwrap_or_default() {
+            walk(&k, keys);
         }
     }
 }

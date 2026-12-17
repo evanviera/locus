@@ -1,5 +1,6 @@
-import { type ItemNode, GAP } from "./board.js";
-import { median, shift } from "./arrange.js";
+import type { ItemNode } from "./board";
+import { shift } from "./arrange.js";
+import { imageGap } from "./spacing.js";
 import { skyline } from "./pack.js";
 
 // Arrange, as in PureRef: lay the chosen images out side by side, without
@@ -117,7 +118,7 @@ export function arrangeBy(items: ItemNode[], mode: ArrangeMode, aspect: number, 
 
   const x0 = Math.min(...items.map((it) => it.minX));
   const y0 = Math.min(...items.map((it) => it.minY));
-  const gap = Math.max(2, (median(items.map((it) => it.maxY - it.minY)) / 220) * GAP);
+  const gap = imageGap(items.map((it) => it.maxY - it.minY));
   let ordered: ItemNode[];
   if (mode === "random") ordered = shuffle([...items]);
   else if (mode === "optimal") {
