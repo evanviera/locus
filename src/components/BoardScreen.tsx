@@ -3,7 +3,7 @@ import type { LoadedThumb, Tier } from "../types";
 import type { Backend } from "../ipc";
 import type { GroupNode, ItemNode } from "../lib/board";
 import { isFile, layoutBoard, tidy } from "../lib/board.js";
-import { arrangeInRows, matchSizes, pushItems, pushKey } from "../lib/arrange.js";
+import { arrangeInRows, matchSizes } from "../lib/arrange.js";
 import type { Session } from "../lib/session";
 import { Scene, snapshot } from "../canvas/scene.js";
 import { FOLDER_STYLES, type FolderStyle, type Theme, prefs } from "../lib/prefs.js";
@@ -11,7 +11,7 @@ import { Toolbar } from "./Toolbar.js";
 import { Sidebar } from "./Sidebar.js";
 import { Viewer } from "./Viewer.js";
 import { ContextMenu, type MenuEntry } from "./ContextMenu.js";
-import { type MenuActions, bringToFront, canvasMenu, groupMenu, itemMenu, sendToBack } from "./menus.js";
+import { type MenuActions, canvasMenu, groupMenu, itemMenu } from "./menus.js";
 import { copyImage, copyText } from "../lib/clipboard.js";
 import { boardLink } from "../lib/share.js";
 import { CloudStatus } from "./CloudStatus.js";
@@ -28,6 +28,8 @@ import { importPureRef } from "../lib/pureref.js";
 import { usePlayback } from "./usePlayback.js";
 import { videoFrame } from "../lib/poster.js";
 import { useDrawing } from "./useDrawing.js";
+import { useMenuBar } from "./useMenuBar.js";
+import { trashFolder } from "../lib/trash.js";
 import { DrawBar } from "./DrawBar.js";
 
 /** Show a folder (or the whole board) because a link asked to. */
@@ -91,6 +93,9 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
   const playback = usePlayback(session, () => toolsRef.current.grayAll);
   const playbackRef = useRef(playback);
   playbackRef.current = playback;
+  const bar = useMenuBar({ mac: isMac, scene: () => sceneRef.current, actions: () => actions(), notify: (text) => setNotice({ text }), setFolderStyle, closeBoard: onClose });
+  const barRef = useRef(bar);
+  barRef.current = bar;
 
   const board = session.board;
   let imageCount = 0;
@@ -229,9 +234,6 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
     [backend]
   );
 
-  const flip = (axis: "x" | "y") =>
-    sceneRef.current?.transformSelection((items) => items.forEach((it) => (axis === "x" ? (it.fx = !it.fx) : (it.fy = !it.fy))));
-  const resetTransform = () => sceneRef.current?.transformSelection((items) => items.forEach((it) => { it.rot = 0; it.fx = false; it.fy = false; }));
   const arrange = () => sceneRef.current?.transformSelection(arrangeInRows);
   const sameSize = () => sceneRef.current?.transformSelection(matchSizes);
 
@@ -285,6 +287,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
       normalizeFrom: layout.normalizeFrom,
       setNormalizeFrom: layout.setNormalizeFrom,
       trash: (items) => layout.remove(items),
+      trashFolder: (g) => void trashFolder(session, g),
       arrange,
       sameSize,
       tidy: tidyGroup,
@@ -335,8 +338,8 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
     });
   }
 
-  function openMenu(target: ItemNode | GroupNode | null, at: { x: number; y: number }) {
-    const a = actions();
+  function openMenu(target: ItemNode | GroupNode | null, at: { x: number; y: number }, over?: Partial<MenuActions>) {
+    const a = { ...actions(), ...over };
     const scene = sceneRef.current!;
     const local = scene.local({ clientX: at.x, clientY: at.y });
     const items = !target ? canvasMenu(a, scene.toWorld(local.x, local.y)) : "img" in target ? itemMenu(a, target, sel()) : groupMenu(a, target);
@@ -349,6 +352,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
       if (!scene) return;
       if (toolsRef.current.command(cmd)) return;
       if (layoutRef.current.command(cmd)) return;
+      if (barRef.current.command(cmd)) return;
       if (objsRef.current.command(cmd)) return;
       switch (cmd) {
         case "undo": return void session.undo();
@@ -379,19 +383,14 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
     const down = (e: KeyboardEvent) => {
       const scene = sceneRef.current;
       if (!scene || viewer || confirmReq || arrangeBoard.open) return;
+      if (barRef.current.open) return void barRef.current.key(e);
       const typing = (e.target as HTMLElement)?.closest?.("input, textarea, select");
       if (!typing && drawingRef.current.key(e)) return;
       if (!typing && tools.key(e)) return;
       if (!typing && objsRef.current.key(e)) return;
       if (!typing && layoutRef.current.key(e)) return;
+      if (!typing && barRef.current.key(e)) return;
       const mod = e.metaKey || e.ctrlKey;
-      const push = mod && !typing && !e.shiftKey && !e.altKey ? pushKey(e.key) : null;
-      if (push) {
-        // PureRef's align keys: push the selection against that side.
-        e.preventDefault();
-        scene.transformSelection((xs) => pushItems(xs, push));
-        return;
-      }
       if (mod && e.key.toLowerCase() === "z") { e.preventDefault(); runCommand(e.shiftKey ? "redo" : "undo"); return; }
       if (mod && e.key.toLowerCase() === "f") { e.preventDefault(); runCommand("find"); return; }
       if (mod && e.key === "0") { e.preventDefault(); scene.fit(); return; }
@@ -426,20 +425,20 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
           break;
         case "Enter": if (items[0]) { if (isFile(items[0])) void backend.openFile(items[0].path); else setViewer(items[0]); } break;
         case "a": case "A": if (items.length > 1) arrange(); break;
-        case "]": scene.transformSelection((xs) => bringToFront(session.board, xs)); break;
-        case "[": scene.transformSelection((xs) => sendToBack(session.board, xs)); break;
+        case "]": if (items.length) runCommand("bring-front"); break;
+        case "[": if (items.length) runCommand("send-back"); break;
         case "f": case "F": items.length ? scene.fitItems(items) : scene.fit(); break;
-        case "h": case "H": flip("x"); break;
-        case "v": case "V": flip("y"); break;
-        case "r": case "R": resetTransform(); break;
+        case "h": case "H": if (items.length) runCommand("flip-h"); break;
+        case "v": case "V": if (items.length) runCommand("flip-v"); break;
+        case "r": case "R": if (items.length) runCommand("reset-transform"); break;
         case "c": case "C": if (items.length === 1) tools.crop(items[0]); break;
         case "g": e.shiftKey ? tools.command("gray-all") : tools.toggleGray(); break;
         case "G": tools.command("gray-all"); break;
         case "i": case "I": tools.setPicking(!tools.picking); break;
         case "k": case "K": playbackRef.current.toggle(); break;
         case "/": e.preventDefault(); runCommand("find"); break;
-        case "=": case "+": scene.zoomAt(scene.renderer.width / 2, scene.renderer.height / 2, 1.25); break;
-        case "-": scene.zoomAt(scene.renderer.width / 2, scene.renderer.height / 2, 0.8); break;
+        case "=": case "+": runCommand("zoom-in"); break;
+        case "-": runCommand("zoom-out"); break;
       }
     };
     const up = (e: KeyboardEvent) => {
@@ -513,6 +512,9 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
             onDeleteView={objs.deleteView}
             onSaveView={() => void objs.saveView()}
             onToggleCollapse={(g) => objs.toggleCollapse(g.path)}
+            onRenameFolder={(g, name) => void session.renameFolder(g, name)}
+            onMoveFolder={(g, to) => void session.moveFolder(g, to)}
+            onFolderMenu={(g, at, rename) => openMenu(g, at, { renameFolder: rename })}
           />
         )}
         <div className={`canvas-host${tools.collecting ? " collecting" : ""}${drawing.on ? " draw-mode" : ""}`} ref={hostRef} data-testid="canvas">
@@ -581,6 +583,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
         />
       )}
       {menu && <ContextMenu {...menu} onClose={() => setMenu(null)} />}
+      {bar.overlay}
       {confirmReq && <ConfirmDialog req={confirmReq} onDone={() => setConfirmReq(null)} />}
       {notice && (
         <div className="toast" role="status">

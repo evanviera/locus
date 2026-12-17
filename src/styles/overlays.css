@@ -188,3 +188,51 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* Help › Keyboard Shortcuts. */
+.dialog.shortcuts {
+  width: min(880px, calc(100vw - 32px));
+  max-height: calc(100vh - 48px);
+  overflow: auto;
+}
+
+.shortcuts-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.shortcuts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
+  gap: var(--ui-space-6) var(--ui-space-7);
+}
+
+.shortcuts h3 {
+  margin: 0 0 var(--ui-space-3);
+  color: var(--ui-text-muted);
+  font-size: var(--ui-text-sm);
+  font-weight: var(--ui-weight-medium);
+}
+
+.shortcuts dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: var(--ui-space-2) var(--ui-space-5);
+  margin: 0;
+  font-size: var(--ui-text-sm);
+}
+
+.shortcuts dl div {
+  display: contents;
+}
+
+.shortcuts dt {
+  color: var(--ui-text-strong);
+  white-space: nowrap;
+}
+
+.shortcuts dd {
+  margin: 0;
+  color: var(--ui-text-muted);
+}

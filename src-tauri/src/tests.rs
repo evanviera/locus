@@ -475,3 +475,16 @@ fn board_ids_and_links() {
     assert!(parse_link("locus://board/no").is_none());
     assert!(parse_link("https://example.com").is_none());
 }
+
+#[test]
+fn trash_folder_refuses_the_board_folder_and_paths_outside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(dir.path().join("a")).unwrap();
+    std::fs::write(dir.path().join("a/pic.jpg"), b"x").unwrap();
+    assert!(fsops::trash_folder(dir.path(), "").is_err());
+    assert!(fsops::trash_folder(dir.path(), "/").is_err());
+    assert!(fsops::trash_folder(dir.path(), "../a").is_err());
+    assert!(fsops::trash_folder(dir.path(), "a/pic.jpg").is_err());
+    assert!(fsops::trash_folder(dir.path(), "missing").is_err());
+    assert!(dir.path().join("a/pic.jpg").exists());
+}

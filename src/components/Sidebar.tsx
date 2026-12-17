@@ -1,5 +1,6 @@
 import type { Board, GroupNode } from "../lib/board";
 import type { ViewRec } from "../types";
+import { FolderTree } from "./FolderTree.js";
 
 interface Props {
   board: Board;
@@ -10,14 +11,16 @@ interface Props {
   onDeleteView(id: string): void;
   onSaveView(): void;
   onToggleCollapse(g: GroupNode): void;
+  onRenameFolder(g: GroupNode, name: string): void;
+  onMoveFolder(g: GroupNode, toParent: string): void;
+  onFolderMenu(g: GroupNode, at: { x: number; y: number }, rename: () => void): void;
 }
 
 const isMac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 
-/** Saved views, then every folder on the board in folder order. Folders that
- *  only hold other folders aren't on the board, so a row shows its parent
- *  path in grey. */
-export function Sidebar({ board, onPick, views, onView, onRenameView, onDeleteView, onSaveView, onToggleCollapse }: Props) {
+/** Saved views, then every folder on the board as a tree (rename and move
+ *  folders right there; see FolderTree). */
+export function Sidebar({ board, onPick, views, onView, onRenameView, onDeleteView, onSaveView, onToggleCollapse, onRenameFolder, onMoveFolder, onFolderMenu }: Props) {
   return (
     <aside className="sidebar">
       <nav aria-label="Saved views">
@@ -45,23 +48,7 @@ export function Sidebar({ board, onPick, views, onView, onRenameView, onDeleteVi
       </nav>
       <nav aria-label="Folders">
         <div className="sidebar-head">Folders</div>
-        <ul className="tree">
-          {board.drawGroups.map((g) => {
-            if (g.hidden) return null;
-            const fold = g.collapsed ? "Expand folder" : "Collapse folder";
-            return (
-              <li key={g.path} style={{ paddingLeft: g.depth * 14 }}>
-                <div className={g.collapsed ? "tree-row collapsed" : "tree-row"}>
-                  <button className="tree-fold" onClick={() => onToggleCollapse(g)} disabled={!g.items.length && !g.children.length} aria-label={fold} title={fold} />
-                  <button className="tree-name" onClick={() => onPick(g)} title={g.path || g.name}>
-                    <span className="tree-label">{g.name}</span>
-                    <span className="tree-count">{g.total}</span>
-                  </button>
-                </div>
-              </li>
-            );
-          })}
-        </ul>
+        <FolderTree board={board} onPick={onPick} onToggleCollapse={onToggleCollapse} onRename={onRenameFolder} onMove={onMoveFolder} onMenu={onFolderMenu} />
       </nav>
     </aside>
   );

@@ -153,6 +153,31 @@ pub fn move_folder(root: &Path, rel: &str, to_parent: &str) -> Result<String, St
 
 /// Move files (board-relative paths) to the system Trash. Returns the ones
 /// that went; files already gone are skipped. Never deletes outright.
+/// Move a folder (never the board folder itself) and everything in it to
+/// the system Trash.
+pub fn trash_folder(root: &Path, rel: &str) -> Result<(), String> {
+    if rel.trim_matches(['/', '\\']).is_empty() {
+        return Err("The board folder itself can't go to the Trash".into());
+    }
+    let p = inside(root, rel)?;
+    if !p.is_dir() {
+        return Err(format!("{rel} isn't a folder on disk any more"));
+    }
+    trash_context().delete(&p).map_err(|e| e.to_string())
+}
+
+fn trash_context() -> trash::TrashContext {
+    #[allow(unused_mut)]
+    let mut ctx = trash::TrashContext::default();
+    // The system call, not Finder by AppleScript: no permission prompt.
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    ctx
+}
+
 pub fn trash_files(root: &Path, rels: &[String]) -> Result<Vec<String>, String> {
     let mut targets = Vec::new();
     let mut done = Vec::new();
@@ -166,14 +191,6 @@ pub fn trash_files(root: &Path, rels: &[String]) -> Result<Vec<String>, String> 
     if targets.is_empty() {
         return Ok(done);
     }
-    #[allow(unused_mut)]
-    let mut ctx = trash::TrashContext::default();
-    // The system call, not Finder by AppleScript: no permission prompt.
-    #[cfg(target_os = "macos")]
-    {
-        use trash::macos::{DeleteMethod, TrashContextExtMacos};
-        ctx.set_delete_method(DeleteMethod::NsFileManager);
-    }
-    ctx.delete_all(&targets).map_err(|e| e.to_string())?;
+    trash_context().delete_all(&targets).map_err(|e| e.to_string())?;
     Ok(done)
 }

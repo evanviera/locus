@@ -176,6 +176,8 @@ export function mockBackend(): Backend {
   const imported = new Map<string, Blob>();
   const listeners = new Map<string, Set<(p: string) => void>>();
   const emit = (event: string, payload = "") => listeners.get(event)?.forEach((h) => h(payload));
+  // Tests send menu-bar commands this way (the native menu emits "menu").
+  (globalThis as { __locusMenu?: (cmd: string) => void }).__locusMenu = (cmd) => emit("menu", cmd);
 
   const payload = (): BoardPayload => {
     const layout: MergedLayout = {
@@ -237,6 +239,13 @@ export function mockBackend(): Backend {
       images = images.filter((i) => !gone.has(i.path));
       setTimeout(() => emit("files-changed"), 50);
       return [...gone];
+    },
+    async trashFolder(path) {
+      if (!path || !folders.some((f) => f.path === path)) throw new Error(`${path} isn't a folder on disk any more`);
+      const under = (p: string) => p === path || p.startsWith(`${path}/`);
+      images = images.filter((i) => !under(i.path.slice(0, i.path.lastIndexOf("/"))));
+      folders = folders.filter((f) => !under(f.path));
+      setTimeout(() => emit("files-changed"), 50);
     },
     async moveFolder(path, toParent) {
       const name = path.split("/").pop()!;
