@@ -5,7 +5,7 @@ import { justify } from "./pack.js";
 // scene wraps them in one undoable change. Images may come from several
 // folders and stay in their own folder.
 
-const median = (xs: number[]) => {
+export const median = (xs: number[]) => {
   const s = [...xs].sort((a, b) => a - b);
   return s[Math.floor(s.length / 2)] ?? 0;
 };
@@ -58,7 +58,7 @@ export function matchSizes(items: ItemNode[]) {
 
 export type AlignEdge = "left" | "hcenter" | "right" | "top" | "vcenter" | "bottom";
 
-function shift(it: ItemNode, dx: number, dy: number) {
+export function shift(it: ItemNode, dx: number, dy: number) {
   it.x += dx;
   it.y += dy;
   it.minX += dx;
@@ -143,27 +143,5 @@ export function distribute(items: ItemNode[], axis: "x" | "y") {
     if (axis === "x") shift(it, d, 0);
     else shift(it, 0, d);
     at += size(it) + gap;
-  }
-}
-
-export type NormalizeBy = "height" | "width" | "area" | "longest";
-
-/** Give every image the same height, width, area or longest side (the
- *  selection's median), each keeping its center. */
-export function normalize(items: ItemNode[], by: NormalizeBy) {
-  if (items.length < 2) return;
-  const measure = (it: ItemNode) =>
-    by === "height" ? it.wh : by === "width" ? it.ww : by === "area" ? it.ww * it.wh : Math.max(it.ww, it.wh);
-  const target = median(items.map(measure));
-  if (!target) return;
-  for (const it of items) {
-    const w =
-      by === "height" ? target * it.aspect
-      : by === "width" ? target
-      : by === "area" ? Math.sqrt(target * it.aspect)
-      : it.aspect >= 1 ? target : target * it.aspect;
-    const cx = it.wx + it.ww / 2;
-    const cy = it.wy + it.wh / 2;
-    setWorld(it, cx - w / 2, cy - w / it.aspect / 2, w);
   }
 }

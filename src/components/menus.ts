@@ -1,6 +1,8 @@
 import { type Board, type GroupNode, type ItemNode, ROW_H, isFile, sourceOf, sourcesOf } from "../lib/board.js";
 import type { MenuEntry, MenuItem } from "./ContextMenu";
-import { type AlignEdge, type NormalizeBy, type PushDir, alignItems, distribute, normalize, pushItems } from "../lib/arrange.js";
+import { type AlignEdge, type PushDir, alignItems, distribute, pushItems } from "../lib/arrange.js";
+import type { NormalizeBy, NormalizeFrom } from "../lib/normalize";
+import type { ArrangeMode } from "../lib/arrangeBy";
 
 // The right-click menus: on images and files, on a folder group (its name or
 // frame), and on empty canvas. Anything that changes files on disk asks first
@@ -75,6 +77,13 @@ export interface MenuActions {
   collapseAll(on: boolean): void;
   exportPng(scope: "board" | "selection" | GroupNode): void;
   newWindow(): void;
+  /** PureRef's Arrange and Normalize: the selection, or everything when nothing is selected. */
+  arrangeBy(mode: ArrangeMode): void;
+  normalize(by: NormalizeBy): void;
+  normalizeFrom: NormalizeFrom;
+  setNormalizeFrom(v: NormalizeFrom): void;
+  /** Move the files behind these images to the Trash (asks first). */
+  trash(items: ItemNode[]): void;
 }
 
 const MOD = (mac: boolean) => (mac ? "⌘" : "Ctrl+");
@@ -130,7 +139,8 @@ export function itemMenu(a: MenuActions, target: ItemNode, items: ItemNode[]): M
   const disk: MenuEntry[] = [
     { label: `Move${what} to`, submenu: folderList(a, files, false) },
     { label: `Copy${what} to`, submenu: folderList(a, files, true) },
-    { label: files.length === 1 ? "Put in a new folder…" : `Put ${files.length} files in a new folder…`, run: () => a.intoNewFolder(files) }
+    { label: files.length === 1 ? "Put in a new folder…" : `Put ${files.length} files in a new folder…`, run: () => a.intoNewFolder(files) },
+    { label: files.length === 1 ? "Move to Trash…" : `Move ${files.length} files to Trash…`, hint: "⌫", run: () => a.trash(items) }
   ];
   const study: MenuEntry[] = pics.length
     ? [
@@ -164,9 +174,9 @@ export function itemMenu(a: MenuActions, target: ItemNode, items: ItemNode[]): M
     ...(one
       ? []
       : [
-          { label: "Arrange in rows", hint: "A", run: a.arrange },
+          { label: "Arrange", submenu: [...arrangeMenu(a), "-" as const, { label: "In tidy rows", hint: "A", run: a.arrange }] },
           { label: "Align and distribute", submenu: alignMenu(a) },
-          { label: "Make the same", submenu: normalizeMenu(a) }
+          { label: "Normalize", submenu: normalizeMenu(a) }
         ])
   ];
   const locked = items.every((it) => it.locked);
@@ -212,9 +222,29 @@ function alignMenu(a: MenuActions): MenuEntry[] {
   ];
 }
 
-function normalizeMenu(a: MenuActions): MenuEntry[] {
-  const n = (label: string, by: NormalizeBy): MenuEntry => ({ label, run: () => a.transform((xs) => normalize(xs, by)) });
-  return [n("Height", "height"), n("Width", "width"), n("Area", "area"), n("Longest side", "longest")];
+/** PureRef's keys: ⌥⌘ (Ctrl+Alt) with a letter or an arrow, ⌘P for Optimal. */
+const alt = (mac: boolean, key: string) => (mac ? `⌥⌘${key}` : `Ctrl+Alt+${key}`);
+
+export function arrangeMenu(a: MenuActions): MenuEntry[] {
+  const r = (label: string, mode: ArrangeMode, hint: string): MenuEntry => ({ label, hint, run: () => a.arrangeBy(mode) });
+  return [
+    r("Optimal", "optimal", `${MOD(a.isMac)}P`),
+    r("By name", "name", alt(a.isMac, "N")),
+    r("By path", "path", alt(a.isMac, "D")),
+    r("By order", "order", alt(a.isMac, "O")),
+    r("By addition", "addition", alt(a.isMac, "A")),
+    r("Randomly", "random", alt(a.isMac, "R"))
+  ];
+}
+
+export function normalizeMenu(a: MenuActions): MenuEntry[] {
+  const n = (label: string, by: NormalizeBy, key?: string): MenuEntry => ({ label, hint: key && alt(a.isMac, key), run: () => a.normalize(by) });
+  const from = (label: string, v: NormalizeFrom): MenuEntry => ({ label: `${label}${a.normalizeFrom === v ? "  ✓" : ""}`, run: () => a.setNormalizeFrom(v) });
+  return [
+    from("From first", "first"), from("Average", "average"),
+    "-",
+    n("Height", "height", "←"), n("Width", "width", "→"), n("Size", "size", "↑"), n("Area", "area"), n("Scale", "scale", "↓")
+  ];
 }
 
 /** Right-click on a folder's name or frame. */
@@ -251,6 +281,8 @@ export function canvasMenu(a: MenuActions, at?: { x: number; y: number }): MenuE
     { label: "Fit board", hint: `${MOD(a.isMac)}0`, run: a.fitBoard },
     { label: "Select all", hint: `${MOD(a.isMac)}A`, disabled: !all.length, run: () => a.select(all) },
     { label: "Arrange board…", disabled: !a.board.drawGroups.length, run: a.arrangeBoard },
+    { label: "Arrange all images", disabled: !all.length, submenu: arrangeMenu(a) },
+    { label: "Normalize all images", disabled: !all.length, submenu: normalizeMenu(a) },
     { label: anyCollapsed ? "Expand all folders" : "Collapse all folders", run: () => a.collapseAll(!anyCollapsed) },
     { label: a.canvasLocked ? "Unlock canvas" : "Lock canvas", hint: "⇧L", run: a.toggleCanvasLock },
     "-",

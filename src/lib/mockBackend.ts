@@ -232,6 +232,12 @@ export function mockBackend(): Backend {
       setTimeout(() => emit("files-changed"), 50);
       return path;
     },
+    async trashFiles(paths) {
+      const gone = new Set(paths.filter((p) => byPath(p)));
+      images = images.filter((i) => !gone.has(i.path));
+      setTimeout(() => emit("files-changed"), 50);
+      return [...gone];
+    },
     async moveFolder(path, toParent) {
       const name = path.split("/").pop()!;
       const next = toParent ? `${toParent}/${name}` : name;

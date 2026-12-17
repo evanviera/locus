@@ -34,7 +34,7 @@ Three separations underpin most of the roadmap. They come before the features th
 | Text notes | Very high | Free-floating notes, headings, captions attached to images. Simple Markdown. |
 | Virtual groups | Very high | Group references visually without moving files. |
 | Lock images and canvas | High | Prevent accidental edits while consulting a board. |
-| Better normalization | High | Match width, height, area or longest side. |
+| Better normalization | High | PureRef's Normalize: height, width, size, area or scale, from the first selected or the average (⌥⌘ arrows). Done in 0.6.2, with PureRef's Arrange (⌘P, ⌥⌘N/D/O/A/R) and Delete to the Trash. |
 | Alignment and distribution | High | Align edges, distribute evenly, snap neighbours. |
 | Drag images out | High | Into Blender, Photoshop, Slack. |
 | Multiple windows | High | Several boards, or several views of one board. |

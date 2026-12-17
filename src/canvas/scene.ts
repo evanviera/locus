@@ -517,9 +517,20 @@ export class Scene {
    *  `includeLocked` (for changes that don't move anything: lock, opacity, gray). */
   transformSelection(fn: (items: ItemNode[]) => void, includeLocked = false) {
     if (!this.board || !this.selection.size) return;
-    const items = includeLocked ? [...this.selection] : [...this.selection].filter((it) => !it.locked && !this.canvasLocked);
+    this.transformItems([...this.selection], fn, includeLocked);
+  }
+
+  /** `transformSelection` for any images, in the order given. With
+   *  `allFolders`, every folder is recorded too (for edits that move folders). */
+  transformItems(list: ItemNode[], fn: (items: ItemNode[]) => void, includeLocked = false, allFolders = false) {
+    if (!this.board) return;
+    const items = includeLocked ? list : list.filter((it) => !it.locked && !this.canvasLocked);
     if (!items.length) return;
     const before = beforeEdit(this.board, items);
+    if (allFolders) {
+      const extra = snapshot([], this.board.drawGroups.filter((g) => !before.groups.has(g)));
+      for (const [g, v] of extra.groups) before.groups.set(g, v);
+    }
     for (const it of items) freeze(it.group);
     layoutBoard(this.board);
     fn(items);

@@ -63,7 +63,7 @@ export function styleGroup(g: GroupNode, o: Pick<ArrangeOptions, "padding" | "ga
   if (tidyIt) tidy(g);
 }
 
-type Pack = (sizes: { w: number; h: number }[], width: number, gap: number) => { boxes: { x: number; y: number }[] };
+export type Pack = (sizes: { w: number; h: number }[], width: number, gap: number) => { boxes: { x: number; y: number }[] };
 
 function packFor(layout: BoardLayout): Pack {
   if (layout === "column") {
@@ -92,9 +92,12 @@ export function arrangeBoard(board: Board, o: ArrangeOptions) {
     g.hasRec = true;
   }
   layoutBoard(board); // sizes every frame with the new padding and gaps
-  const pack = packFor(o.layout);
-  const order = groupOrder(o.sort);
-  const gap = Math.max(0, o.spacing);
+  packFolders(board, anchor, packFor(o.layout), groupOrder(o.sort), Math.max(0, o.spacing));
+}
+
+/** Place every folder again (subfolders inside their parents, then the
+ *  outermost ones), from `anchor`, without touching images inside them. */
+export function packFolders(board: Board, anchor: { x: number; y: number }, pack: Pack, order: (a: GroupNode, b: GroupNode) => number, gap: number) {
   const tops = board.drawGroups.filter((g) => !g.parent).sort(order);
   for (const t of tops) {
     packTree(t, pack, Math.round(gap * 0.45), order);

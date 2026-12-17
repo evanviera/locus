@@ -150,3 +150,30 @@ pub fn move_folder(root: &Path, rel: &str, to_parent: &str) -> Result<String, St
     fs::rename(&src, &dest).map_err(|e| e.to_string())?;
     Ok(crate::scan::rel_path(root, &dest))
 }
+
+/// Move files (board-relative paths) to the system Trash. Returns the ones
+/// that went; files already gone are skipped. Never deletes outright.
+pub fn trash_files(root: &Path, rels: &[String]) -> Result<Vec<String>, String> {
+    let mut targets = Vec::new();
+    let mut done = Vec::new();
+    for rel in rels {
+        let p = inside(root, rel)?;
+        if p.is_file() {
+            targets.push(p);
+            done.push(rel.clone());
+        }
+    }
+    if targets.is_empty() {
+        return Ok(done);
+    }
+    #[allow(unused_mut)]
+    let mut ctx = trash::TrashContext::default();
+    // The system call, not Finder by AppleScript: no permission prompt.
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos};
+        ctx.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    ctx.delete_all(&targets).map_err(|e| e.to_string())?;
+    Ok(done)
+}
