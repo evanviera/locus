@@ -1,6 +1,6 @@
 [package]
 name = "locus"
-version = "0.7.0"
+version = "0.8.0"
 description = "Folders as reference boards"
 authors = ["Locus"]
 edition = "2021"
