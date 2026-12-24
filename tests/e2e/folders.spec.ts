@@ -68,6 +68,39 @@ test("recent boards go by name, keep old entries, and can be renamed", async ({ 
   await expect(page.locator(".board-name")).toHaveText("Vis dev");
 });
 
+test("the board's name switches boards and renames this one", async ({ page }) => {
+  await welcome(page);
+  await pick(page, "/work/refs");
+  await page.getByTestId("set-up").click();
+  await expect(page.locator(".board-name")).toHaveText("refs");
+
+  await page.getByTestId("board-switch").click();
+  const sheet = page.getByTestId("switch-sheet");
+  const rows = sheet.getByTestId("recent-project");
+  await expect(rows.first()).toContainText("Open now");
+  await sheet.getByRole("button", { name: "Rename refs" }).click();
+  await page.keyboard.type("Creature refs");
+  await page.keyboard.press("Enter");
+  await expect(rows.first()).toContainText("Creature refs");
+  await expect(rows.first()).toContainText("work › refs");
+  await expect(page.locator(".board-name")).toHaveText("Creature refs");
+
+  // Escape leaves a name as it was, then closes the sheet; shortcuts wait meanwhile.
+  await sheet.getByRole("button", { name: "Rename Creature refs" }).click();
+  await page.keyboard.type("Nope");
+  await page.keyboard.press("Escape");
+  await expect(rows.first()).toContainText("Creature refs");
+  await page.keyboard.press("d");
+  await expect(page.getByRole("button", { name: "Draw", exact: true })).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Escape");
+  await expect(sheet).toHaveCount(0);
+
+  await page.evaluate(() => (window as unknown as Hooks).__locusMenu("boards"));
+  await rows.nth(1).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(page.locator(".board-name")).toHaveText("Pre-production");
+});
+
 test("a link to a board that isn't here says which folder to look for", async ({ page }) => {
   await welcome(page);
   await page.evaluate(() => {

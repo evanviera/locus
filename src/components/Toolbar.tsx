@@ -25,6 +25,8 @@ interface Props {
   onFolderStyle(s: FolderStyle): void;
   onToggleSidebar(): void;
   onPreferences(): void;
+  /** Switch to another board, or rename one. */
+  onBoards(): void;
   onClose(): void;
 }
 
@@ -38,7 +40,12 @@ export function Toolbar(p: Props) {
         </svg>
       </button>
       <div className="toolbar-title">
-        <span className="board-name">{p.name}</span>
+        <button className="board-switch" onClick={p.onBoards} title={`${p.name}. Switch or rename boards`} data-testid="board-switch">
+          <span className="board-name">{p.name}</span>
+          <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+            <path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+          </svg>
+        </button>
         <span className="board-meta">
           {p.images.toLocaleString()} images
           {p.files > 0 && ` · ${p.files.toLocaleString()} other files`} · {p.folders.toLocaleString()} folders

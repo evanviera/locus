@@ -36,6 +36,7 @@
 
 .app-shell {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto minmax(0, 1fr);
   height: 100%;
 }
@@ -63,10 +64,35 @@
 
 .toolbar-title {
   display: flex;
-  align-items: baseline;
-  gap: var(--ui-space-5);
+  align-items: center;
+  gap: var(--ui-space-3);
   min-width: 0;
   margin-right: auto;
+}
+
+.board-switch {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--ui-space-3);
+  max-width: 100%;
+  height: var(--ui-size-control-sm);
+  padding: 0 var(--ui-space-4);
+  color: var(--chrome-text);
+  font: inherit;
+  background: transparent;
+  border: 0;
+  border-radius: var(--ui-radius-sm);
+  cursor: pointer;
+}
+
+.board-switch:hover {
+  background: var(--chrome-hover);
+}
+
+.board-switch > svg {
+  flex: none;
+  color: var(--chrome-muted);
 }
 
 .board-name {
@@ -76,7 +102,9 @@
   white-space: nowrap;
 }
 
+/* In a narrow window the counts give way before the name does. */
 .board-meta {
+  min-width: 0;
   overflow: hidden;
   color: var(--chrome-muted);
   font-size: var(--ui-text-sm);

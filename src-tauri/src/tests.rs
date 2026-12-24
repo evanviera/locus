@@ -467,6 +467,9 @@ fn board_ids_and_links() {
     let known = known_boards(forme.path());
     assert_eq!(known.len(), 1, "boards whose folder is gone drop off, no duplicates");
     assert_eq!(find_board(forme.path(), &id).as_deref(), Some(path.as_str()));
+    assert_eq!(rename_board(Some(forme.path()), board.path(), " Vis dev ").unwrap().name, "Vis dev");
+    assert_eq!(known_boards(forme.path()), [BoardEntry { id: id.clone(), name: "Vis dev".into(), path: path.clone() }]);
+    assert!(board.path().is_dir(), "the folder keeps its own name");
 
     assert_eq!(parse_link(&format!("locus://board/{id}")), Some(Link { id: id.clone(), folder: String::new(), hint: String::new() }));
     assert_eq!(parse_link(&format!("locus://board/{id}?folder=Ref%20A/Sub")).unwrap().folder, "Ref A/Sub");
