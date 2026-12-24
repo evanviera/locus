@@ -112,6 +112,10 @@ pub fn remember_board(forme: &Path, entry: BoardEntry) -> Result<(), String> {
             boards.push(b);
         }
     }
+    write_card(forme, boards)
+}
+
+fn write_card(forme: &Path, boards: Vec<BoardEntry>) -> Result<(), String> {
     let card = Card { app: "locus".into(), format: PAIRING_FORMAT, boards };
     let text = serde_json::to_string_pretty(&card).map_err(|e| e.to_string())?;
     let file = card_file(forme);
@@ -120,6 +124,23 @@ pub fn remember_board(forme: &Path, entry: BoardEntry) -> Result<(), String> {
     let tmp = dir.join(".locus.json.tmp");
     fs::write(&tmp, format!("{text}\n")).map_err(|e| e.to_string())?;
     fs::rename(&tmp, file).map_err(|e| e.to_string())
+}
+
+/// Rename a board for everyone who shares it, and on this computer's card,
+/// so Atrium and Cerno show the new name too. The folder keeps its own name.
+pub fn rename_board(forme: Option<&Path>, root: &Path, name: &str) -> Result<crate::folders::Project, String> {
+    // Boards from before ids have no file to hold the name yet.
+    board_id(root)?;
+    let board = crate::folders::rename(&crate::folders::LOCUS, root, name)?;
+    if let Some(forme) = forme {
+        let mut boards = known_boards(forme);
+        if let Some(b) = boards.iter_mut().find(|b| b.path == board.path) {
+            b.name = board.name.clone();
+            // The name is saved for the team by now; the card catches up on the next open.
+            let _ = write_card(forme, boards);
+        }
+    }
+    Ok(board)
 }
 
 /// The folder on this computer for a board id, checked against the board's own id file.

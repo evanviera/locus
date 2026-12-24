@@ -72,6 +72,7 @@ pub fn build(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
         &[
             &item(app, "locus:new-window", "New Window", Some("CmdOrCtrl+N"))?,
             &item(app, "locus:open", "Open Folder…", Some("CmdOrCtrl+O"))?,
+            &item(app, "locus:boards", "Boards…", Some("CmdOrCtrl+Shift+O"))?,
             &item(app, "locus:close-board", "Close Board", None)?,
             &sep(app)?,
             &item(app, "locus:new-folder", "New Folder…", Some("CmdOrCtrl+Shift+N"))?,

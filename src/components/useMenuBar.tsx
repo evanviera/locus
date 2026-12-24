@@ -23,12 +23,14 @@ interface Deps {
   notify(text: string): void;
   setFolderStyle(s: FolderStyle): void;
   closeBoard(): void;
+  showBoards(): void;
 }
 
 export function useMenuBar(d: Deps) {
   /** A menu command. True if it was one of these. */
   const command = (cmd: string): boolean => {
     if (cmd === "close-board") return d.closeBoard(), true;
+    if (cmd === "boards") return d.showBoards(), true;
     if (cmd.startsWith("folder-style-")) {
       const s = cmd.slice("folder-style-".length);
       if ((FOLDER_STYLES as readonly string[]).includes(s)) d.setFolderStyle(s as FolderStyle);

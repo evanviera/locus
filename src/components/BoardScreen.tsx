@@ -50,13 +50,15 @@ interface Props {
   focus?: FocusRequest | null;
   theme: Theme;
   onTheme(t: Theme): void;
+  /** Switch to another board, or rename one. */
+  onBoards(): void;
   onClose(): void;
 }
 
 const isMac = typeof navigator !== "undefined" && /Mac/.test(navigator.platform);
 const MOD = isMac ? "⌘" : "Ctrl+";
 
-export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }: Props) {
+export function BoardScreen({ backend, session, focus, theme, onTheme, onBoards, onClose }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const overlayRef = useRef<HTMLDivElement>(null);
@@ -99,7 +101,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
   const playback = usePlayback(session, () => toolsRef.current.grayAll);
   const playbackRef = useRef(playback);
   playbackRef.current = playback;
-  const bar = useMenuBar({ scene: () => sceneRef.current, actions: () => actions(), notify: (text) => setNotice({ text }), setFolderStyle, closeBoard: onClose });
+  const bar = useMenuBar({ scene: () => sceneRef.current, actions: () => actions(), notify: (text) => setNotice({ text }), setFolderStyle, closeBoard: onClose, showBoards: onBoards });
   const barRef = useRef(bar);
   barRef.current = bar;
   const keys = useKeys({
@@ -492,6 +494,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
         onTheme={onTheme}
         onToggleSidebar={() => setSidebar((s) => !s)}
         onPreferences={() => prefsWin.command("preferences")}
+        onBoards={onBoards}
         onClose={onClose}
       />}
       <div className="workspace">

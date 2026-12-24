@@ -160,12 +160,9 @@ async fn set_up_board(path: String, name: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn rename_board(path: String, name: String) -> Result<folders::Project, String> {
-    blocking(move || {
-        // Boards from before ids have no file to hold the name yet.
-        share::board_id(Path::new(&path))?;
-        folders::rename(&folders::LOCUS, Path::new(&path), &name)
-    })
+async fn rename_board(app: AppHandle, path: String, name: String) -> Result<folders::Project, String> {
+    let forme = app.state::<AppState>().forme.clone();
+    blocking(move || share::rename_board(forme.as_deref(), Path::new(&path), &name))
     .await?
 }
 

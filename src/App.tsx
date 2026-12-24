@@ -2,10 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { type Backend, getBackend } from "./ipc.js";
 import { Session } from "./lib/session.js";
 import { THEMES, type Theme, applyTheme, prefs } from "./lib/prefs.js";
+import { Boards } from "./components/Boards.js";
 import { Welcome } from "./components/Welcome.js";
 import { BoardScreen, type FocusRequest } from "./components/BoardScreen.js";
 import type { LinkTarget } from "./ipc";
 import { SetupSheet } from "./components/SetupSheet.js";
+import { SwitchSheet } from "./components/SwitchSheet.js";
 import { ConfirmDialog } from "./components/ConfirmDialog.js";
 import { type FolderCheck, type FolderWords, type RecentProject, addRecent, lookFor, parseHint } from "./lib/folders.js";
 import { UpdateBar } from "./components/UpdateBar.js";
@@ -26,6 +28,8 @@ export default function App() {
   /** A link to a board that isn't on this computer. */
   const [lost, setLost] = useState<(LinkTarget & { problem?: string }) | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** Switching boards, over the open one. */
+  const [switching, setSwitching] = useState(false);
   const [opening, setOpening] = useState(false);
   const [focus, setFocus] = useState<FocusRequest | null>(null);
 
@@ -68,6 +72,7 @@ export default function App() {
         const payload = await backend.openBoard(root);
         setRecent(addRecent(prefs.recent(), check.project));
         setSession(new Session(backend, root, payload));
+        setSwitching(false);
         return true;
       } catch (e) {
         setError(`Couldn't open ${root}. ${String(e)}`);
@@ -155,6 +160,19 @@ export default function App() {
   }, [backend, pick]);
 
   if (!backend) return null;
+  const boards = (onOpen: (root: string) => void) => (
+    <Boards
+      backend={backend}
+      recent={recent}
+      current={session?.root}
+      onOpen={onOpen}
+      onPick={() => void pick()}
+      onRecent={setRecent}
+      onRenamed={(root, name) => {
+        if (session?.root === root) session.boardName = name;
+      }}
+    />
+  );
   return (
     <>
       {session ? (
@@ -165,13 +183,24 @@ export default function App() {
           focus={focus}
           theme={theme}
           onTheme={setTheme}
+          onBoards={() => {
+            setError(null);
+            setSwitching(true);
+          }}
           onClose={() => {
             void session.flush();
             setSession(null);
           }}
         />
       ) : (
-        <Welcome backend={backend} recent={recent} onRecent={setRecent} onOpen={() => void pick()} onOpenRecent={(r) => void open(r)} error={opening ? null : error} />
+        <Welcome onOpen={() => void pick()} error={opening ? null : error}>
+          {boards((root) => void open(root))}
+        </Welcome>
+      )}
+      {switching && session && !sheet && (
+        <SwitchSheet title="Boards" primary="btn primary" openLabel="Open folder…" problem={opening ? null : error} onPick={() => void pick()} onClose={() => setSwitching(false)}>
+          {boards((root) => (root === session.root ? setSwitching(false) : void open(root)))}
+        </SwitchSheet>
       )}
       {lost && (
         <ConfirmDialog

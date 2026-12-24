@@ -1,17 +1,13 @@
-import type { Backend } from "../ipc";
-import type { RecentProject } from "../lib/folders";
-import { RecentList } from "./RecentList.js";
+import type { ReactNode } from "react";
 
 interface Props {
-  backend: Backend;
-  recent: RecentProject[];
   onOpen(): void;
-  onOpenRecent(root: string): void;
-  onRecent(recent: RecentProject[]): void;
   error: string | null;
+  /** Recent boards. */
+  children: ReactNode;
 }
 
-export function Welcome({ backend, recent, onOpen, onOpenRecent, onRecent, error }: Props) {
+export function Welcome({ onOpen, error, children }: Props) {
   return (
     <main className="welcome">
       <div className="welcome-inner">
@@ -21,19 +17,7 @@ export function Welcome({ backend, recent, onOpen, onOpenRecent, onRecent, error
           Open folder…
         </button>
         {error && <p className="welcome-error" role="alert">{error}</p>}
-        <RecentList
-          title="Recent boards"
-          recent={recent}
-          look={(paths) => backend.recentBoards(paths)}
-          onOpen={onOpenRecent}
-          onLocate={onOpen}
-          onRemove={(path) => onRecent(recent.filter((r) => r.path !== path))}
-          onReveal={(path) => void backend.revealBoard(path)}
-          onRename={async (path, name) => {
-            const p = await backend.renameBoard(path, name);
-            onRecent(recent.map((r) => (r.path === path ? { ...r, name: p.name, id: p.id } : r)));
-          }}
-        />
+        {children}
       </div>
     </main>
   );
