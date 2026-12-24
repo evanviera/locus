@@ -108,8 +108,8 @@ It never overrides a choice you made. Limn has no sign-in of its own.
 
 The boards Locus has opened on this computer, most recent first (up to 40;
 boards whose folder is gone drop off). `id` is the board's stable id, kept in
-the board folder's `.locus/id.json` and written once by the first computer
-that opens it, so it's the same for everyone sharing the folder. A board link
+the board folder's `.locus/id.json` and written once, when someone sets the
+folder up, so it's the same for everyone sharing the folder. A board link
 is `locus://board/<id>?folder=<path inside the board>`, or the web form
 `https://forme.md/open/locus/board/<id>?folder=…`. Locus opens a link by
 finding the id here and checking it against that folder's `.locus/id.json`.

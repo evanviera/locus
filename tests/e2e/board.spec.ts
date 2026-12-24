@@ -438,11 +438,11 @@ test("Copy link on a folder and on the board copies a board link", async ({ page
   await rightClick(page, { x: box.x + 10, y: box.y + 8 });
   await item(page, "Copy link").click();
   await expect(page.getByText(/Link copied/)).toBeVisible();
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("https://forme.md/open/locus/board/board_0123456789abcdef?folder=Mood");
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe("https://forme.md/open/locus/board/board_0123456789abcdef?folder=Mood#name=Pre-production");
   const host = (await page.getByTestId("canvas").boundingBox())!;
   await rightClick(page, { x: host.x + 6, y: host.y + host.height - 6 });
   await item(page, "Copy board link").click();
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("https://forme.md/open/locus/board/board_0123456789abcdef");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("https://forme.md/open/locus/board/board_0123456789abcdef#name=Pre-production");
 });
 
 test("Bring to front and Send to back change the stacking order", async ({ page }) => {

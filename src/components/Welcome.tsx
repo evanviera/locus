@@ -1,13 +1,17 @@
+import type { Backend } from "../ipc";
+import type { RecentProject } from "../lib/folders";
+import { RecentList } from "./RecentList.js";
+
 interface Props {
-  recent: string[];
+  backend: Backend;
+  recent: RecentProject[];
   onOpen(): void;
   onOpenRecent(root: string): void;
+  onRecent(recent: RecentProject[]): void;
   error: string | null;
 }
 
-const base = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
-
-export function Welcome({ recent, onOpen, onOpenRecent, error }: Props) {
+export function Welcome({ backend, recent, onOpen, onOpenRecent, onRecent, error }: Props) {
   return (
     <main className="welcome">
       <div className="welcome-inner">
@@ -16,22 +20,20 @@ export function Welcome({ recent, onOpen, onOpenRecent, error }: Props) {
         <button className="btn primary" onClick={onOpen}>
           Open folder…
         </button>
-        {error && <p className="welcome-error">{error}</p>}
-        {recent.length > 0 && (
-          <section className="recent">
-            <h2>Recent</h2>
-            <ul>
-              {recent.map((r) => (
-                <li key={r}>
-                  <button className="recent-item" onClick={() => onOpenRecent(r)} title={r}>
-                    <span className="recent-name">{base(r)}</span>
-                    <span className="recent-path">{r}</span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          </section>
-        )}
+        {error && <p className="welcome-error" role="alert">{error}</p>}
+        <RecentList
+          title="Recent boards"
+          recent={recent}
+          look={(paths) => backend.recentBoards(paths)}
+          onOpen={onOpenRecent}
+          onLocate={onOpen}
+          onRemove={(path) => onRecent(recent.filter((r) => r.path !== path))}
+          onReveal={(path) => void backend.revealBoard(path)}
+          onRename={async (path, name) => {
+            const p = await backend.renameBoard(path, name);
+            onRecent(recent.map((r) => (r.path === path ? { ...r, name: p.name, id: p.id } : r)));
+          }}
+        />
       </div>
     </main>
   );

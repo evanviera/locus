@@ -15,6 +15,7 @@ import { ContextMenu, type MenuEntry } from "./ContextMenu.js";
 import { type MenuActions, canvasMenu, groupMenu, itemMenu } from "./menus.js";
 import { copyImage, copyText } from "../lib/clipboard.js";
 import { boardLink } from "../lib/share.js";
+import { hintFragment } from "../lib/folders.js";
 import { CloudStatus } from "./CloudStatus.js";
 import { ConfirmDialog, type ConfirmRequest } from "./ConfirmDialog.js";
 import { ArrangePanel } from "./ArrangePanel.js";
@@ -282,8 +283,8 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
         ),
       canLink: !!session.boardId,
       copyLink: (folder) =>
-        void copyText(boardLink(session.boardId, folder)).then(
-          () => setNotice({ text: "Link copied. It opens this board for anyone who has it on their computer." }),
+        void copyText(boardLink(session.boardId, folder, hintFragment(session.boardName, session.root))).then(
+          () => setNotice({ text: "Link copied. It opens this board, or says which folder to look for." }),
           () => setNotice({ text: "Couldn't copy the link." })
         ),
       copyText: (text, what) =>
@@ -468,7 +469,7 @@ export function BoardScreen({ backend, session, focus, theme, onTheme, onClose }
   return (
     <div className={tools.compact ? "app-shell compact" : "app-shell"}>
       {!tools.compact && <Toolbar
-        name={board.rootName}
+        name={session.boardName}
         images={imageCount}
         files={board.items.size - imageCount - [...board.instances.values()].reduce((a, l) => a + l.length, 0)}
         folders={board.groups.size}

@@ -1,4 +1,5 @@
 import { type ArrangeOptions, DEFAULT_ARRANGE } from "./arrangeBoard.js";
+import { type RecentProject, folderBase } from "./folders.js";
 
 // Per-computer conveniences kept in localStorage. Everything shared lives in
 // the board folder instead.
@@ -35,10 +36,9 @@ function write(key: string, value: unknown) {
 export const prefs = {
   theme: () => read<Theme>("locus:theme", "dark"),
   setTheme: (t: Theme) => write("locus:theme", t),
-  recent: () => read<string[]>("locus:recent", []),
-  addRecent(root: string) {
-    write("locus:recent", [root, ...prefs.recent().filter((r) => r !== root)].slice(0, 8));
-  },
+  /** Boards opened here, newest first. Until 0.6.4 this was a list of paths. */
+  recent: (): RecentProject[] => read<(string | RecentProject)[]>("locus:recent", []).map((r) => (typeof r === "string" ? { path: r, name: folderBase(r) } : r)),
+  setRecent: (list: RecentProject[]) => write("locus:recent", list),
   folderStyle: () => {
     const v = read<string>("locus:folder-style", "frames");
     return (FOLDER_STYLES as readonly string[]).includes(v) ? (v as FolderStyle) : "frames";

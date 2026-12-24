@@ -34,54 +34,6 @@
   font-size: var(--ui-text-sm);
 }
 
-.recent {
-  width: 100%;
-  margin-top: var(--ui-space-6);
-}
-
-.recent h2 {
-  margin: 0 0 var(--ui-space-4);
-  color: var(--ui-text-faint);
-  font-size: var(--ui-text-sm);
-  font-weight: var(--ui-weight-medium);
-}
-
-.recent ul {
-  display: grid;
-  gap: var(--ui-space-1);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.recent-item {
-  display: grid;
-  width: 100%;
-  padding: var(--ui-space-4) var(--ui-space-5);
-  text-align: left;
-  background: transparent;
-  border: 0;
-  border-radius: var(--ui-radius-sm);
-  cursor: pointer;
-}
-
-.recent-item:hover {
-  background: var(--ui-surface-1);
-}
-
-.recent-name {
-  color: var(--ui-text-strong);
-  font-weight: var(--ui-weight-medium);
-}
-
-.recent-path {
-  overflow: hidden;
-  color: var(--ui-text-faint);
-  font-size: var(--ui-text-sm);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .app-shell {
   display: grid;
   grid-template-rows: auto minmax(0, 1fr);

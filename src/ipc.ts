@@ -1,3 +1,4 @@
+import type { FolderCheck, FolderProject } from "./lib/folders";
 import type { BoardPayload, LayoutDoc, LoadedThumb, Tier } from "./types";
 import { mockBackend } from "./lib/mockBackend.js";
 import type { PurPlan } from "./lib/pureref";
@@ -9,6 +10,8 @@ export interface LinkTarget {
   root: string | null;
   folder: string;
   error: string | null;
+  /** The board isn't on this computer yet: its id, and what the link says about it (folders.ts parseHint). */
+  lost: { id: string; hint: string } | null;
 }
 
 /** Everything the UI needs from the native side. The browser build (used by
@@ -16,6 +19,16 @@ export interface LinkTarget {
 export interface Backend {
   native: boolean;
   pickFolder(): Promise<string | null>;
+  /** Is this folder a board, or is one right above or below it? Writes nothing. */
+  checkFolder(path: string): Promise<FolderCheck>;
+  /** The board at each path, null where the folder isn't here. */
+  recentBoards(paths: string[]): Promise<(FolderProject | null)[]>;
+  /** Make a folder a board, with a name for the team. */
+  setUpBoard(path: string, name: string): Promise<void>;
+  /** Rename a board for everyone who shares its folder. */
+  renameBoard(path: string, name: string): Promise<FolderProject>;
+  revealBoard(path: string): Promise<void>;
+  /** Only a folder that's set up; checkFolder first. */
   openBoard(root: string): Promise<BoardPayload>;
   rescan(): Promise<BoardPayload>;
   saveLayout(own: LayoutDoc): Promise<void>;
@@ -75,6 +88,11 @@ async function tauriBackend(): Promise<Backend> {
   return {
     native: true,
     pickFolder: () => invoke("pick_folder"),
+    checkFolder: (path) => invoke("check_folder", { path }),
+    recentBoards: (paths) => invoke("recent_boards", { paths }),
+    setUpBoard: (path, name) => invoke("set_up_board", { path, name }),
+    renameBoard: (path, name) => invoke("rename_board", { path, name }),
+    revealBoard: (path) => invoke("reveal_board", { path }),
     openBoard: (root) => invoke("open_board", { root }),
     rescan: () => invoke("rescan"),
     saveLayout: (own) => invoke("save_layout", { own }),
