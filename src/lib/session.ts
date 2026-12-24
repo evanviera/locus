@@ -46,9 +46,12 @@ export class Session {
 
   /** The board's stable id, for links ("" if it has none). */
   readonly boardId: string;
+  /** What the team calls it. */
+  boardName: string;
 
   constructor(readonly backend: Backend, readonly root: string, payload: BoardPayload) {
     this.boardId = payload.boardId ?? "";
+    this.boardName = payload.boardName;
     this.own = payload.own;
     this.clock = Math.max(payload.layout.clock, payload.own.clock);
     this.people = payload.layout.people;
@@ -523,6 +526,7 @@ export class Session {
   private async reloadOnce(keepCamera: boolean) {
     await this.flush();
     const payload = await this.backend.rescan();
+    this.boardName = payload.boardName;
     this.clock = Math.max(this.clock, payload.layout.clock);
     this.people = payload.layout.people;
     this.missing = Object.keys(payload.layout.missing).length;

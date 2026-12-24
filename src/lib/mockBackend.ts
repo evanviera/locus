@@ -1,3 +1,4 @@
+import { type FolderProject, folderBase } from "./folders.js";
 import type { Backend } from "../ipc";
 import type { PurPlaced } from "./pureref";
 import type { BoardPayload, Folder, ImageEntry, LayoutDoc, MergedLayout, Tier } from "../types";
@@ -178,6 +179,7 @@ export function mockBackend(): Backend {
   const emit = (event: string, payload = "") => listeners.get(event)?.forEach((h) => h(payload));
   // Tests send menu-bar commands this way (the native menu emits "menu").
   (globalThis as { __locusMenu?: (cmd: string) => void }).__locusMenu = (cmd) => emit("menu", cmd);
+  (globalThis as { __locusLink?: (to: unknown) => void }).__locusLink = (to) => emit("open-link", JSON.stringify(to));
 
   const payload = (): BoardPayload => {
     const layout: MergedLayout = {
@@ -192,18 +194,46 @@ export function mockBackend(): Backend {
     };
     return {
       boardId: "board_0123456789abcdef",
+      boardName: names.get(openRoot)!,
       scan: { root: "/Volumes/Studio/Pre-production", folders, images, elapsedMs: 3 },
       layout,
       own: structuredClone(own),
       device: "browser"
     };
   };
+  // Tests queue folders to pick (window.locusPick). Only the generated board and
+  // folders set up here are boards; "gone" ones are missing.
+  const HOME = "/Volumes/Studio/Pre-production";
+  const names = new Map([[HOME, "Pre-production"]]);
+  let openRoot = HOME;
+  const boardAt = (path: string): FolderProject => ({ path, name: names.get(path) ?? folderBase(path), id: path === HOME ? "board_0123456789abcdef" : "", by: "" });
   const byPath = (p: string) => images.find((i) => i.path === p);
 
   return {
     native: false,
-    pickFolder: async () => "/Volumes/Studio/Pre-production",
-    openBoard: async () => payload(),
+    pickFolder: async () => (globalThis as { locusPick?: string[] }).locusPick?.shift() ?? HOME,
+    async checkFolder(path) {
+      const state = path.includes("gone") ? "missing" : names.has(path) ? "ready" : "new";
+      return {
+        state, project: boardAt(path), others: [],
+        inside: state === "new" && path.startsWith(`${HOME}/`) ? boardAt(HOME) : null,
+        below: state === "new" && HOME.startsWith(`${path}/`) ? [boardAt(HOME)] : []
+      };
+    },
+    recentBoards: async (paths) => paths.map((p) => (p.includes("gone") ? null : boardAt(p))),
+    async setUpBoard(path, name) {
+      names.set(path, name);
+    },
+    async renameBoard(path, name) {
+      names.set(path, name);
+      return boardAt(path);
+    },
+    revealBoard: async () => {},
+    async openBoard(root) {
+      if (!names.has(root)) throw new Error("That folder isn't set up as a board");
+      openRoot = root;
+      return payload();
+    },
     rescan: async () => payload(),
     async saveLayout(doc) {
       own = structuredClone(doc);

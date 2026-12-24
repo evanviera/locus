@@ -173,6 +173,8 @@ export interface MergedLayout {
 export interface BoardPayload {
   /** The board's stable id (`.locus/id.json`), for links; "" if it couldn't be written. */
   boardId: string;
+  /** What the team calls the board: the folder's name until someone renames it. */
+  boardName: string;
   scan: ScanResult;
   layout: MergedLayout;
   own: LayoutDoc;

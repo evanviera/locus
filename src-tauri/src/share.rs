@@ -1,11 +1,15 @@
 //! Board links and Forme pairing.
 //!
-//! Every board folder gets a stable id in `.locus/id.json`, written once by
-//! whichever computer opens it first, so the id travels with the shared
-//! folder. A link names the id (and optionally a folder inside the board):
+//! Every board folder gets a stable id in `.locus/id.json`, written once, when
+//! someone sets the folder up, so the id travels with the shared folder. The
+//! board's name is next to it and changes when someone renames it for the team
+//! (`folders::rename`). A link names the id (and optionally a folder inside the board):
 //!
 //!   locus://board/<id>?folder=<path inside the board>
 //!   https://forme.md/open/locus/board/<id>?folder=…   (opens the app)
+//!
+//! `name` and `in` in a link say what the board is called and where it lives,
+//! for people who haven't opened it (src/lib/folders.ts).
 //!
 //! Locus keeps a card in the Forme pairing folder (`<data dir>/Forme/apps/
 //! locus.json`, see docs/forme-pairing.md) listing the boards on this
@@ -29,6 +33,9 @@ pub fn is_board_id(id: &str) -> bool {
 #[derive(Serialize, Deserialize)]
 struct IdFile {
     id: String,
+    /// The board's name, if someone gave it one; else the folder's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
 }
 
 fn id_file(root: &Path) -> PathBuf {
@@ -42,14 +49,25 @@ pub fn read_board_id(root: &Path) -> Option<String> {
     is_board_id(&f.id).then_some(f.id)
 }
 
-/// The board's id, made the first time any computer opens the board.
+/// Make this folder a board with this name. If a teammate's board synced in
+/// meanwhile, theirs stays as it is.
+pub fn set_up(root: &Path, name: &str) -> Result<(), String> {
+    let name = crate::folders::clean_name(name)?;
+    make_id(root, Some(name)).map(|_| ())
+}
+
+/// The board's id. Boards from before ids get one the first time they're opened.
 pub fn board_id(root: &Path) -> Result<String, String> {
+    make_id(root, None)
+}
+
+fn make_id(root: &Path, name: Option<String>) -> Result<String, String> {
     if let Some(id) = read_board_id(root) {
         return Ok(id);
     }
     let seed = format!("{:?}{}{}", std::time::SystemTime::now(), std::process::id(), root.display());
     let id = format!("board_{:016x}", xxhash_rust::xxh3::xxh3_64(seed.as_bytes()));
-    let text = serde_json::to_string_pretty(&IdFile { id: id.clone() }).map_err(|e| e.to_string())?;
+    let text = serde_json::to_string_pretty(&IdFile { id: id.clone(), name }).map_err(|e| e.to_string())?;
     write_atomic(&id_file(root), format!("{text}\n").as_bytes()).map_err(|e| e.to_string())?;
     Ok(id)
 }
@@ -117,6 +135,8 @@ pub struct Link {
     pub id: String,
     /// A folder inside the board ("" = the board itself).
     pub folder: String,
+    /// What the link says about the board (`name=…&in=…`), as written.
+    pub hint: String,
 }
 
 /// `locus://board/<id>?folder=<path>`; the folder must stay inside the board.
@@ -136,5 +156,6 @@ pub fn parse_link(url: &str) -> Option<Link> {
     if folder.split('/').any(|p| p == ".." || p == "." || p == BOARD_DIR) || folder.contains('\\') || folder.contains('\0') {
         return None;
     }
-    Some(Link { id: id.to_string(), folder })
+    let hint = query.split('&').filter(|kv| kv.starts_with("name=") || kv.starts_with("in=")).collect::<Vec<_>>().join("&");
+    Some(Link { id: id.to_string(), folder, hint })
 }

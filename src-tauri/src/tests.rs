@@ -468,8 +468,10 @@ fn board_ids_and_links() {
     assert_eq!(known.len(), 1, "boards whose folder is gone drop off, no duplicates");
     assert_eq!(find_board(forme.path(), &id).as_deref(), Some(path.as_str()));
 
-    assert_eq!(parse_link(&format!("locus://board/{id}")), Some(Link { id: id.clone(), folder: String::new() }));
+    assert_eq!(parse_link(&format!("locus://board/{id}")), Some(Link { id: id.clone(), folder: String::new(), hint: String::new() }));
     assert_eq!(parse_link(&format!("locus://board/{id}?folder=Ref%20A/Sub")).unwrap().folder, "Ref A/Sub");
+    let told = parse_link(&format!("locus://board/{id}?folder=Ref%20A&name=Pre+production&in=Dropbox%2FStudio&x=1")).unwrap();
+    assert_eq!((told.folder.as_str(), told.hint.as_str()), ("Ref A", "name=Pre+production&in=Dropbox%2FStudio"));
     assert!(parse_link(&format!("locus://board/{id}?folder=../x")).is_none());
     assert!(parse_link(&format!("locus://board/{id}?folder=.locus")).is_none());
     assert!(parse_link("locus://board/no").is_none());
@@ -487,4 +489,18 @@ fn trash_folder_refuses_the_board_folder_and_paths_outside_it() {
     assert!(fsops::trash_folder(dir.path(), "a/pic.jpg").is_err());
     assert!(fsops::trash_folder(dir.path(), "missing").is_err());
     assert!(dir.path().join("a/pic.jpg").exists());
+}
+
+#[test]
+fn setting_up_and_naming_a_board() {
+    use crate::{folders, share::*};
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(folders::check(&folders::LOCUS, dir.path(), None).state, "new");
+    assert!(fs::read_dir(dir.path()).unwrap().next().is_none(), "looking writes nothing");
+    set_up(dir.path(), "Visual development").unwrap();
+    let id = read_board_id(dir.path()).unwrap();
+    set_up(dir.path(), "Someone else's").unwrap();
+    let p = folders::rename(&folders::LOCUS, dir.path(), "Vis dev").unwrap();
+    assert_eq!((p.name.as_str(), p.id.as_str()), ("Vis dev", id.as_str()));
+    assert_eq!(board_id(dir.path()).unwrap(), id, "naming keeps the id");
 }

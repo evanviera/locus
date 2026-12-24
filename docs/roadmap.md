@@ -121,3 +121,4 @@ Built Dec 5 2026 (PR on branch `claude/project-thread-yqqkzu`), not released yet
 
 ### Outside the milestones
 - [x] Import PureRef 2 boards (.pur): images become files, groups become folders, layout, crops, grayscale and notes carry over (drawings not yet)
+- [x] Folders as named boards (Evan, Dec 24): opening a new folder asks first and offers the board above or below it, Recent boards by name with a short location, renaming for the team, and links that say which folder to look for

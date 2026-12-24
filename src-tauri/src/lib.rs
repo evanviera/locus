@@ -3,6 +3,7 @@
 //! Subsystems live in their own modules.
 
 mod collect;
+mod folders;
 mod formats;
 mod fsops;
 mod layout_store;
@@ -54,6 +55,14 @@ struct LinkTarget {
     root: Option<String>,
     folder: String,
     error: Option<String>,
+    /// The board isn't on this computer yet: its id, and what the link says about it.
+    lost: Option<LostBoard>,
+}
+
+#[derive(Serialize, Clone)]
+struct LostBoard {
+    id: String,
+    hint: String,
 }
 
 #[derive(Serialize)]
@@ -61,6 +70,8 @@ struct LinkTarget {
 struct BoardPayload {
     /// The board's stable id (`.locus/id.json`), for links. Empty if it couldn't be written.
     board_id: String,
+    /// What the team calls the board: the folder's name until someone renames it.
+    board_name: String,
     scan: ScanResult,
     layout: MergedLayout,
     own: LayoutDoc,
@@ -109,11 +120,12 @@ fn load_board(state: &AppState, root: &Path) -> BoardPayload {
     let layout = layout_store::load(root, &scan.images);
     let own = layout_store::trim_own(root, layout_store::read_own(root, &state.device));
     let board_id = share::board_id(root).unwrap_or_default();
+    let board_name = folders::project(&folders::LOCUS, root).name;
     if let (Some(forme), false) = (&state.forme, board_id.is_empty()) {
-        let name = root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = board_name.clone();
         let _ = share::remember_board(forme, share::BoardEntry { id: board_id.clone(), name, path: root.to_string_lossy().into_owned() });
     }
-    BoardPayload { board_id, scan, layout, own, device: state.device.clone() }
+    BoardPayload { board_id, board_name, scan, layout, own, device: state.device.clone() }
 }
 
 async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Result<T, String> {
@@ -131,11 +143,49 @@ async fn pick_folder() -> Result<Option<String>, String> {
     .await
 }
 
+/// Is this folder a board, or is one right above or below it? Reads only.
+#[tauri::command]
+async fn check_folder(path: String) -> Result<folders::FolderCheck, String> {
+    blocking(move || folders::check(&folders::LOCUS, Path::new(&path), folders::home().as_deref())).await
+}
+
+#[tauri::command]
+async fn recent_boards(paths: Vec<String>) -> Result<Vec<Option<folders::Project>>, String> {
+    blocking(move || folders::recent(&folders::LOCUS, &paths)).await
+}
+
+#[tauri::command]
+async fn set_up_board(path: String, name: String) -> Result<(), String> {
+    blocking(move || share::set_up(Path::new(&path), &name)).await?
+}
+
+#[tauri::command]
+async fn rename_board(path: String, name: String) -> Result<folders::Project, String> {
+    blocking(move || {
+        // Boards from before ids have no file to hold the name yet.
+        share::board_id(Path::new(&path))?;
+        folders::rename(&folders::LOCUS, Path::new(&path), &name)
+    })
+    .await?
+}
+
+#[tauri::command]
+fn reveal_board(path: String) -> Result<(), String> {
+    if !Path::new(&path).is_dir() {
+        return Err("That folder isn't here.".into());
+    }
+    open::that_detached(path).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 async fn open_board(app: AppHandle, webview: Webview, root: String) -> Result<BoardPayload, String> {
     let root = PathBuf::from(root);
     if !root.is_dir() {
         return Err("That folder is no longer on disk".into());
+    }
+    // Opening never makes a board: the person sets a folder up first (set_up_board).
+    if !folders::is_ready(&folders::LOCUS, &root) {
+        return Err("That folder isn't set up as a board".into());
     }
     let label = webview.label().to_string();
     let state = app.state::<AppState>();
@@ -364,7 +414,10 @@ fn handle_link(app: &AppHandle, url: &str) {
     let folder = link.as_ref().map(|l| l.folder.clone()).unwrap_or_default();
     let error = match (&link, &root) {
         (None, _) => Some("That isn't a complete Locus link.".to_string()),
-        (Some(_), None) => Some("That board isn't on this computer yet. Open its folder once, and its links will work.".to_string()),
+        _ => None,
+    };
+    let lost = match (&link, &root) {
+        (Some(l), None) => Some(LostBoard { id: l.id.clone(), hint: l.hint.clone() }),
         _ => None,
     };
     let roots = state.roots.lock().unwrap().clone();
@@ -377,7 +430,7 @@ fn handle_link(app: &AppHandle, url: &str) {
         let _ = open_window(app, &state, Some(r.clone()), Some(&folder));
         return;
     }
-    let payload = LinkTarget { seq, root: if showing.is_some() { None } else { root }, folder, error };
+    let payload = LinkTarget { seq, root: if showing.is_some() { None } else { root }, folder, error, lost };
     match target.and_then(|l| app.get_webview_window(&l)) {
         Some(w) => {
             let _ = w.unminimize();
@@ -570,6 +623,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             pick_folder,
             open_board,
+            check_folder,
+            recent_boards,
+            set_up_board,
+            rename_board,
+            reveal_board,
             rescan,
             save_layout,
             compact_layout,
